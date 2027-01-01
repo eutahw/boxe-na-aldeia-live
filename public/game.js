@@ -34,8 +34,8 @@
  * energia azul do Chat): só dispara com a barrinha cheia, sequência
  * inteira prepara -> soco -> guarda, impacto no frame do golpe.
  * Curtidas por pessoa: com 10+ curtidas na partida, entra na arquibancada
- * (fileira fixa de até 10, um do lado do outro, paradinhos, sem misturar
- * com os presenteadores atrás dos lutadores); a cada 100 curtidas da
+ * (até 10 em 2 fileiras de 5, paradinhos, sem misturar com os
+ * presenteadores atrás dos lutadores); a cada 100 curtidas da
  * MESMA pessoa ela aparece
  * grandão na tela e o especial do Tahw sobe um pedaço grande. No fim da
  * partida, ranking ❤️ Quem mais curtiu (top 5).
@@ -532,7 +532,7 @@ function startNextMatch() {
   audio();
   state.round = 1; state.player.wins = 0; state.npc.wins = 0;
   state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
-  state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = [];
+  state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans();
   startRound();
 }
 $('next-match-btn').onclick = startNextMatch;
@@ -713,34 +713,77 @@ const LIKE_MILESTONE_CAP = 3; // teto de marcos 100x por pessoa por round (anti-
 // Arquibancada da torcida de curtidas — posição fácil de ajustar quando
 // ele montar arenas novas com lugar próprio pra torcida:
 const LIKE_FANS_MAX = 10;          // público máximo na arquibancada
-const LIKE_FANS_Y_RATIO = 0.42;    // centro da fileira, em fração da altura até o chão (floorY)
-const LIKE_FANS_MIN_Y = 178;       // nunca sobe pra cima do HUD (barras/curtidas)
-const LIKE_FANS_WIDTH_RATIO = 0.96; // largura que a fileira pode ocupar da tela
-const LIKE_FANS_SPACING_MAX = 96;  // distância máxima entre uma pessoa e outra (px)
+const LIKE_FANS_PER_ROW = 5;       // fila de 5: 2 fileiras de 5 pessoas
+const LIKE_FANS_Y_RATIO = 0.42;    // centro das fileiras, em fração da altura até o chão (floorY)
+const LIKE_FANS_MIN_Y = 150;       // topo da arquibancada nunca sobe pra cima do HUD
+const LIKE_FANS_WIDTH_RATIO = 0.96; // largura que cada fileira pode ocupar da tela
+const LIKE_FANS_SPACING_MAX = 118; // distância máxima entre uma pessoa e outra (px)
 const LIKE_FANS_SWAY_PX = 1;       // balanço leve, paradinhos (sem pular)
-function addLikes(ev) {
+const LIKE_FLUSH_MS = 120;         // agrupa a rajada de curtidas antes de contar/desenhar
+// Cache da arquibancada: a lista ordenada só é refeita quando alguma
+// curtida muda quem aparece/total; no frame normal é só colar os cartões
+// pré-renderizados (foto+anel+nome+total) de cada pessoa.
+let likeFansCache = [], likeFansDirty = true;
+function resetLikeFans() {
+  pendingLikes.clear();
+  likeFansCache = []; likeFansDirty = true;
+}
+// Rajada de curtidas: os eventos do websocket só somam num mapa por
+// pessoa; a contagem de verdade roda agrupada no frame (flushPendingLikes),
+// no máximo a cada LIKE_FLUSH_MS — nada de som/toast/DOM/ordenação por evento.
+const pendingLikes = new Map();
+let pendingLikeFlushAt = 0;
+function queueLikes(ev) {
   const count = Math.max(0, Math.min(10000, Number((ev && ev.count) != null ? ev.count : ev) || 0));
   if (!count) return;
-  state.likes += count;
-  while (state.likes >= 100) { // barrinha geral: só por marco de 100 (anti-spam)
-    state.likes -= 100; state.likeTotal += 100;
-    state.player.special = Math.min(100, state.player.special + 35);
-    state.npc.special = Math.min(100, state.npc.special + 35);
+  const from = ev && typeof ev === 'object' ? String(ev.from || 'Visitante').slice(0, 40) : '';
+  let key = from ? String(ev.uniqueId || from).toLowerCase() : '';
+  // teto do lote: conta nova além disso entra só na barrinha geral
+  if (key && !pendingLikes.has(key) && pendingLikes.size >= 300) key = '';
+  const pending = pendingLikes.get(key);
+  if (pending) {
+    pending.count = Math.min(100000, pending.count + count);
+    if (from) pending.from = from;
+    if (ev.avatar) pending.avatar = ev.avatar;
+  } else {
+    pendingLikes.set(key, { from, avatar: (ev && ev.avatar) || null, uniqueId: (ev && ev.uniqueId) || null, count });
+  }
+}
+function flushPendingLikes(now) {
+  if (!pendingLikes.size || now < pendingLikeFlushAt) return;
+  pendingLikeFlushAt = now + LIKE_FLUSH_MS;
+  for (const ev of pendingLikes.values()) addLikes(ev);
+  pendingLikes.clear();
+}
+function addLikes(ev) {
+  const count = Math.max(0, Math.min(100000, Number((ev && ev.count) != null ? ev.count : ev) || 0));
+  if (!count) return;
+  // barrinha geral: marcos de 100 calculados de uma vez (anti-spam),
+  // com um som/toast só mesmo se o lote cruzar vários marcos
+  const likeSum = state.likes + count;
+  const milestones = Math.floor(likeSum / 100);
+  state.likes = likeSum % 100;
+  if (milestones > 0) {
+    state.likeTotal += milestones * 100;
+    state.player.special = Math.min(100, state.player.special + 35 * milestones);
+    state.npc.special = Math.min(100, state.npc.special + 35 * milestones);
     sfx.crowd(); updateSpecialBtn();
     showToast('❤️ 100 curtidas! Especial dos dois subiu!');
   }
   // Contador por pessoa durante a partida (nome/foto + total da conta).
-  if (!ev || typeof ev !== 'object' || state.phase === 'menu') return;
-  const from = String(ev.from || 'Visitante').slice(0, 40);
+  if (!ev || typeof ev !== 'object' || !ev.from || state.phase === 'menu') return;
+  const from = ev.from;
   const key = String(ev.uniqueId || from).toLowerCase();
   let liker = state.likers[key];
   if (!liker) {
-    // teto de contas guardadas: sai quem curtiu há mais tempo (anti-spam)
-    const keys = Object.keys(state.likers);
-    if (keys.length >= 200) {
-      keys.sort((a, b) => state.likers[a].lastLikeAt - state.likers[b].lastLikeAt);
-      delete state.likers[keys[0]];
+    // teto de contas guardadas: sai quem curtiu há mais tempo (anti-spam),
+    // achado numa passada só, sem ordenar as 200 contas
+    let total = 0, oldestKey = null, oldestAt = Infinity;
+    for (const k in state.likers) {
+      total++;
+      if (state.likers[k].lastLikeAt < oldestAt) { oldestAt = state.likers[k].lastLikeAt; oldestKey = k; }
     }
+    if (total >= 200 && oldestKey) { delete state.likers[oldestKey]; likeFansDirty = true; }
     liker = state.likers[key] = { from, avatar: ev.avatar || null, total: 0, lastLikeAt: state.time, roundMilestones: 0 };
   }
   if (ev.avatar) liker.avatar = ev.avatar;
@@ -748,20 +791,27 @@ function addLikes(ev) {
   const before = liker.total;
   liker.total += count;
   liker.lastLikeAt = state.time;
+  if (liker.total >= LIKE_FAN_MIN) {
+    likeFansDirty = true; // lista da arquibancada refeita uma vez no desenho
+    if (before < LIKE_FAN_MIN && liker.avatar) avatarImg(liker.avatar); // foto começa a carregar fora do desenho
+  }
   // A cada 100 curtidas da MESMA pessoa (100, 200, 300...): aparece
   // grandão na tela e o especial do Tahw sobe um pedaço grande (+35).
   // Teto por pessoa por round e fila curta: curtida é gratuita e
   // repetível, nada de travar o jogo nem empilhar comemoração.
   let crossed = Math.floor(liker.total / 100) - Math.floor(before / 100);
   let milestone = Math.floor(before / 100); // próximo marco é (milestone + 1) * 100
+  let celebrated = 0;
   while (crossed > 0 && liker.roundMilestones < LIKE_MILESTONE_CAP) {
-    crossed--; milestone++; liker.roundMilestones++;
-    state.player.special = Math.min(100, state.player.special + 35);
-    updateSpecialBtn();
+    crossed--; milestone++; liker.roundMilestones++; celebrated++;
     if (state.likeCelebrationQueue.length < 6) {
       // total exibido = marco cruzado (100, 200...), não o total final do lote
       state.likeCelebrationQueue.push({ from: liker.from, avatar: liker.avatar, total: milestone * 100 });
     }
+  }
+  if (celebrated) { // especial/som uma vez pelo lote inteiro
+    state.player.special = Math.min(100, state.player.special + 35 * celebrated);
+    updateSpecialBtn();
     crowdExcite(0.45); crowdShout(0.7);
   }
 }
@@ -787,7 +837,7 @@ function connectWs() {
       $('status-text').textContent = ev.state === 'online' ? 'AO VIVO' : ev.message;
       $('status').classList.toggle('online', ev.state === 'online');
     } else if (ev.type === 'gift') enqueueGift(ev);
-    else if (ev.type === 'like') addLikes(ev); // evento inteiro: nome/foto pra contar por pessoa
+    else if (ev.type === 'like') queueLikes(ev); // agrupado: conta por pessoa sem travar por evento
   };
   ws.onclose = () => setTimeout(connectWs, 3000);
 }
@@ -811,7 +861,7 @@ $('sound-toggle').onclick = () => {
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; startRound(); };
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans(); startRound(); };
 
 // ------------------------------------------------------------- pause
 function setPaused(v) {
@@ -1688,7 +1738,11 @@ function avatarImg(url) {
   if (!imgCache[url]) {
     const cached = Object.keys(imgCache);
     if (cached.length >= 200) delete imgCache[cached[0]]; // teto de fotinhas em memória
-    const im = new Image(); im.crossOrigin = 'anonymous'; im.src = url; imgCache[url] = im;
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.decoding = 'async'; // decodifica fora do caminho do desenho
+    im.src = url; imgCache[url] = im;
+    if (im.decode) im.decode().catch(() => {}); // foto pronta sem travar o frame
   }
   const im = imgCache[url];
   return im.complete && im.naturalWidth ? im : null;
@@ -1735,8 +1789,8 @@ function drawFace(floorY, fighter, face) {
   drawAvatarCircle(fighter.x * W + (isPlayer ? 5 * u : -5 * u),
     floorY - 21 * u + bob, 3.6 * u, face, '#ffd54f');
 }
-// Torcida de curtidas na ARQUIBANCADA: fileira fixa acima/atrás do
-// ringue, um do lado do outro, paradinhos (só balanço leve) — longe do
+// Torcida de curtidas na ARQUIBANCADA: até 10 pessoas em 2 fileiras de
+// 5, acima/atrás do ringue, paradinhos (só balanço leve) — longe do
 // Tahw pra não misturar com os presenteadores, que continuam atrás de
 // cada lutador. Só entra com LIKE_FAN_MIN (10) curtidas na partida —
 // antes disso conta, mas não mostra. Entrou, fica a partida inteira
@@ -1745,56 +1799,114 @@ function drawFace(floorY, fighter, face) {
 // máximo LIKE_FANS_MAX (10): maior total primeiro, desempate recente.
 // Posição/largura nas constantes LIKE_FANS_* (perto de LIKE_FAN_MIN),
 // pra ajustar quando as arenas novas tiverem lugar pra torcida.
+//
+// Otimização (travadinha percebida na live): nada de recortar/redimensionar
+// a foto nem desenhar nome/total com contorno a cada frame. Cada pessoa
+// tem um cartão pré-renderizado (foto+anel+nome+total num canvas próprio),
+// refeito só quando o total/nome/foto dela muda; a lista ordenada fica em
+// cache (likeFansCache) e só é refeita quando curtida nova muda a
+// arquibancada. No frame normal são no máximo 10 drawImage de cartão.
+const LIKE_FAN_CARD_W = 128, LIKE_FAN_CARD_H = 112;
+const LIKE_FAN_CARD_REFRESH = 0.25; // total do cartão atualiza no máximo 4x/s por pessoa
+function likeFanCard(liker) {
+  // cartão válido e foto já resolvida: devolve direto, sem alocar nada
+  if (liker._fanCard && liker._fanCardFrom === liker.from &&
+      liker._fanCardAvatar === liker.avatar && (liker._fanCardImgReady || !liker.avatar) &&
+      (liker._fanCardTotal === liker.total ||
+        state.time - (liker._fanCardAt || 0) < LIKE_FAN_CARD_REFRESH)) return liker._fanCard;
+  const im = avatarImg(liker.avatar);
+  if (liker._fanCard && liker._fanCardTotal === liker.total &&
+      liker._fanCardFrom === liker.from && liker._fanCardAvatar === liker.avatar &&
+      !im) return liker._fanCard; // foto ainda carregando: mantém a inicial
+  if (!liker._fanCard) {
+    liker._fanCard = document.createElement('canvas');
+    liker._fanCard.width = LIKE_FAN_CARD_W; liker._fanCard.height = LIKE_FAN_CARD_H;
+  }
+  const g = liker._fanCard.getContext('2d');
+  const cx = LIKE_FAN_CARD_W / 2, cy = 34, r = 30;
+  g.clearRect(0, 0, LIKE_FAN_CARD_W, LIKE_FAN_CARD_H);
+  g.save();
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.closePath();
+  g.fillStyle = '#4527a0'; g.fill(); g.clip();
+  if (im) {
+    // recorte quadrado do centro da foto, uma vez só (não por frame)
+    const side = Math.min(im.naturalWidth, im.naturalHeight);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2,
+      side, side, cx - r, cy - r, r * 2, r * 2);
+  } else {
+    g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '900 34px Arial';
+    g.fillText((liker.from || '?').trim().charAt(0).toUpperCase() || '?', cx, cy + 1);
+  }
+  g.restore();
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.lineWidth = 5; g.strokeStyle = '#ec407a'; g.stroke();
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.font = '800 19px Arial';
+  g.fillStyle = '#f8bbd0'; g.strokeStyle = '#000'; g.lineWidth = 4;
+  let name = liker.from;
+  while (name.length > 3 && g.measureText(name).width > LIKE_FAN_CARD_W - 8) {
+    name = name.slice(0, -2) + '…';
+  }
+  g.strokeText(name, cx, 84); g.fillText(name, cx, 84);
+  const total = '❤️' + liker.total;
+  g.strokeText(total, cx, 106); g.fillText(total, cx, 106);
+  liker._fanCardTotal = liker.total;
+  liker._fanCardFrom = liker.from;
+  liker._fanCardAvatar = liker.avatar;
+  liker._fanCardImgReady = !!im;
+  liker._fanCardAt = state.time;
+  return liker._fanCard;
+}
 function drawLikeFans(floorY) {
   if (state.phase !== 'fight' && state.phase !== 'ko') return;
-  const active = Object.values(state.likers)
-    .filter(l => l.total >= LIKE_FAN_MIN)
-    .sort((a, b) => (b.total - a.total) || (b.lastLikeAt - a.lastLikeAt)).slice(0, LIKE_FANS_MAX);
+  if (likeFansDirty) { // ordenar só quando a arquibancada muda, não por frame
+    likeFansCache = Object.values(state.likers)
+      .filter(l => l.total >= LIKE_FAN_MIN)
+      .sort((a, b) => (b.total - a.total) || (b.lastLikeAt - a.lastLikeAt)).slice(0, LIKE_FANS_MAX);
+    likeFansDirty = false;
+  }
+  const active = likeFansCache;
   if (!active.length) return;
-  const spacing = Math.min(W * LIKE_FANS_WIDTH_RATIO / LIKE_FANS_MAX, LIKE_FANS_SPACING_MAX);
-  const r = clamp(spacing * 0.34, 10, 24);
-  // Arena com arquibancada desenhada (galpão/templo/subaquática): a
-  // fileira senta na altura da arquibancada da imagem (arena.fans, via
-  // layout em cover). Nas antigas, posição padrão. O clamp segura a
-  // fileira fora do HUD e acima dos lutadores quando o cover corta a
+  const rows = Math.ceil(active.length / LIKE_FANS_PER_ROW); // 1 ou 2 fileiras de 5
+  const spacing = Math.min(W * LIKE_FANS_WIDTH_RATIO / LIKE_FANS_PER_ROW, LIKE_FANS_SPACING_MAX);
+  const rowH = clamp(Math.min(spacing * 0.92, (floorY - LIKE_FANS_MIN_Y - 16) / 2), 36, 84);
+  // Arena com arquibancada desenhada (galpão/templo/subaquática): as
+  // fileiras sentam na altura da arquibancada da imagem (arena.fans, via
+  // layout em cover). Nas antigas, posição padrão. O clamp segura as
+  // fileiras fora do HUD e acima do chão quando o cover corta a
   // arquibancada (ex.: tela horizontal).
-  let cy = Math.max(floorY * LIKE_FANS_Y_RATIO, LIKE_FANS_MIN_Y);
+  let cy = floorY * LIKE_FANS_Y_RATIO; // centro das fileiras
   const arena = ARENAS[state.arenaIndex];
   if (arena && arena.fans) {
     const layout = arenaLayout(arena, floorY);
-    if (layout) cy = clamp(layout.dy + arena.fans * layout.dh,
-      LIKE_FANS_MIN_Y, Math.max(LIKE_FANS_MIN_Y, floorY - 72));
+    if (layout) cy = layout.dy + arena.fans * layout.dh;
   }
-  const startX = W / 2 - (active.length - 1) * spacing / 2; // fileira centralizada
-  // faixa da arquibancada atrás da fileira (bancada), sem cobrir o HUD
+  const bandH = rows * rowH + 16;
+  const bandY = clamp(cy - bandH / 2, LIKE_FANS_MIN_Y,
+    Math.max(LIKE_FANS_MIN_Y, floorY - bandH - 4));
+  const widest = Math.min(active.length, LIKE_FANS_PER_ROW);
+  const bandW = Math.min(W * LIKE_FANS_WIDTH_RATIO + 16, widest * spacing + 28);
+  // faixa da arquibancada atrás das fileiras (bancada), sem cobrir o HUD
   ctx.save();
   ctx.fillStyle = 'rgba(16,8,40,0.45)';
-  const bandW = Math.min(W * LIKE_FANS_WIDTH_RATIO + 16, active.length * spacing + 28);
-  const bandY = cy - r - 8, bandH = r * 2 + 42;
   ctx.beginPath();
   if (ctx.roundRect) ctx.roundRect(W / 2 - bandW / 2, bandY, bandW, bandH, 14);
   else ctx.rect(W / 2 - bandW / 2, bandY, bandW, bandH);
   ctx.fill();
   ctx.fillStyle = 'rgba(236,64,122,0.55)';
-  ctx.fillRect(W / 2 - bandW / 2, cy + r + 4, bandW, 3); // beirada da bancada
+  ctx.fillRect(W / 2 - bandW / 2, bandY + bandH - 11, bandW, 3); // beirada da bancada
+  ctx.imageSmoothingEnabled = true; // cartão com foto/texto: suave, sem serrilhar
+  for (let i = 0; i < active.length; i++) {
+    const row = Math.floor(i / LIKE_FANS_PER_ROW);
+    const inRow = Math.min(LIKE_FANS_PER_ROW, active.length - row * LIKE_FANS_PER_ROW);
+    const col = i % LIKE_FANS_PER_ROW;
+    const fx = W / 2 + (col - (inRow - 1) / 2) * spacing; // fileira centralizada
+    const fy = bandY + 8 + row * rowH + Math.sin(state.time * 1.6 + i * 1.3) * LIKE_FANS_SWAY_PX;
+    ctx.drawImage(likeFanCard(active[i]), fx - spacing / 2, fy, spacing, rowH);
+  }
   ctx.restore();
-  const nameChars = Math.max(4, Math.floor(spacing / 7));
-  active.forEach((liker, i) => {
-    const fx = startX + i * spacing;
-    const fy = cy + Math.sin(state.time * 1.6 + i * 1.3) * LIKE_FANS_SWAY_PX; // paradinho, balanço leve
-    drawAvatarCircle(fx, fy, r, liker, '#ec407a', 1);
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.font = '800 ' + Math.round(clamp(spacing * 0.26, 9, 12)) + 'px Arial';
-    ctx.fillStyle = '#f8bbd0'; ctx.strokeStyle = '#000'; ctx.lineWidth = 3;
-    const name = liker.from.length > nameChars ? liker.from.slice(0, nameChars - 1) + '…' : liker.from;
-    ctx.strokeText(name, fx, fy + r + 16);
-    ctx.fillText(name, fx, fy + r + 16);
-    const total = '❤️' + liker.total;
-    ctx.strokeText(total, fx, fy + r + 29);
-    ctx.fillText(total, fx, fy + r + 29);
-    ctx.restore();
-  });
 }
 // Marco de 100 curtidas da mesma pessoa: foto grandona no meio da tela.
 function drawLikeCelebration() {
@@ -1882,6 +1994,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (now - last < 1000 / 30) return; // teto de 30 FPS pra transmissão
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  flushPendingLikes(now); // curtidas agrupadas, no máximo a cada LIKE_FLUSH_MS
   pollGamepad();
   if (!state.paused && state.phase !== 'menu') {
     state.time += dt;
