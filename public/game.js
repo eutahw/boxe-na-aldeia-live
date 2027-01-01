@@ -94,6 +94,24 @@ const LEGEND_CHAT = [{ text: '😈 AJUDAM O CHAT:' }]
   .concat(Object.entries(GIFTS).filter(([, g]) => g.side === 'chat').map(legendLine));
 const BANNER_SECONDS = 5; // mensagem de presente fica um pouquinho mais na tela
 
+// Comemorações finais do Tahw EM SEQUÊNCIA, uma por luta ganha, sem
+// repetir: pulando -> arara -> trono -> selfie -> pulando... A posição
+// fica salva no aparelho (localStorage), então continua de onde parou
+// mesmo fechando e abrindo o jogo. No MODO SUPER vale a do super e a
+// sequência NÃO avança.
+const CELEB_ORDER = ['pulando', 'arara', 'trono', 'selfie'];
+let celebIndex = 0;
+try {
+  const saved = parseInt(localStorage.getItem('boxe-celeb-index'), 10);
+  if (Number.isFinite(saved)) celebIndex = ((saved % CELEB_ORDER.length) + CELEB_ORDER.length) % CELEB_ORDER.length;
+} catch (e) { /* sem localStorage: sequência vive só na sessão */ }
+function nextCelebStyle() {
+  const style = CELEB_ORDER[celebIndex % CELEB_ORDER.length];
+  celebIndex = (celebIndex + 1) % CELEB_ORDER.length;
+  try { localStorage.setItem('boxe-celeb-index', String(celebIndex)); } catch (e) { /* segue na sessão */ }
+  return style;
+}
+
 // ------------------------------------------------------------- estado
 function fighter(name, x, dir, glove, skin) {
   return { name, x, dir, glove, skin, hp: 100, special: 0, wins: 0,
@@ -120,7 +138,7 @@ const state = {
   likeCelebration: null, likeCelebrationQueue: [], // marco de 100x da mesma pessoa, um por vez
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
   endCardAt: Infinity, // quando o cartão de fim entra (depois da animação dos personagens)
-  celebStyle: 'pulando', // comemoração final do Tahw sorteada: pulando | arara | trono | selfie (super mantém a dele)
+  celebStyle: 'pulando', // comemoração final do Tahw em sequência: pulando -> arara -> trono -> selfie (super mantém a dele)
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0'
@@ -469,11 +487,12 @@ function endRound(winner, reason) {
     } else { // empate: os dois pulam de boa
       state.player.celebrateUntil = state.npc.celebrateUntil = Infinity;
     }
-    // Comemorações finais do Tahw ALEATÓRIAS: pulando (atual), virando
-    // arara, invocando o trono dourado ou tirando selfie. No MODO SUPER,
-    // mantém a do super.
+    // Comemorações finais do Tahw EM SEQUÊNCIA, cada luta uma, sem
+    // repetir: pulando -> arara -> trono -> selfie -> pulando... A
+    // posição fica salva no aparelho. No MODO SUPER, mantém a do super
+    // e a sequência não avança. Chat campeão/empate também não avança.
     state.celebStyle = champF === state.player && !state.playerSuper
-      ? ['pulando', 'arara', 'trono', 'selfie'][Math.floor(Math.random() * 4)] : 'pulando';
+      ? nextCelebStyle() : 'pulando';
     if (state.celebStyle === 'arara') { // explosão de chamas + voo da arara
       schedule(1.3, () => { noise(0.55, 0.22, 600); tone(180, 0.5, 'sawtooth', 0.10, 720); crowdShout(0.9); });
       schedule(2.6, () => { noise(0.8, 0.10, 1800); tone(880, 0.35, 'sine', 0.06, 1320); }); // asas/vento
@@ -1316,7 +1335,7 @@ const CELEB_TIMELINE = {
   trono: [0.34, 0.30, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.38, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.50],
   selfie: [0.34, 0.30, 0.34, 0.36, 0.38, 0.42, 0.38, 0.38, 0.42, 0.42, 0.38, 0.42, 0.38, 0.38, 0.42, 0.50]
 };
-function tahwCelebFrame(style, t) { // frame 1..16 da comemoração sorteada
+function tahwCelebFrame(style, t) { // frame 1..16 da comemoração da vez na sequência
   const tl = CELEB_TIMELINE[style]; if (!tl) return null;
   let acc = 0;
   for (let i = 0; i < tl.length; i++) { acc += tl[i]; if (t < acc) return i + 1; }
@@ -1351,7 +1370,7 @@ function drawTahwSprite(f, floorY) {
   // perdeu o round (sem acabar a partida): cai no chão e levanta pro próximo
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'chat';
   const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
-  // comemoração sorteada (arara/trono/selfie); no super, a comemoração é a do super
+  // comemoração da sequência (arara/trono/selfie); no super, a comemoração é a do super
   const celebIm = matchCeleb && !state.playerSuper && state.celebStyle !== 'pulando'
     ? tahwCelebSprite(state.celebStyle, state.time - state.koAt) : null;
   const jump = celebrating && !celebIm ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
