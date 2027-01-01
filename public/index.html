@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Boxe na Aldeia — jogo da live</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game"></canvas>
+  <div id="status"><span id="status-dot"></span><span id="status-text">Procurando a live...</span></div>
+  <div id="banner" class="hidden"></div>
+  <button id="pause-btn" title="Pausar">⏸</button>
+
+  <div id="arcade">
+    <div id="stick">
+      <button id="btn-left" aria-label="Afastar">◀</button>
+      <div id="stick-ball"></div>
+      <button id="btn-right" aria-label="Aproximar">▶</button>
+    </div>
+    <div id="abc">
+      <button id="btn-a" class="arc-btn a">A</button>
+      <button id="btn-b" class="arc-btn b">B</button>
+      <button id="btn-c" class="arc-btn c">C</button>
+    </div>
+  </div>
+
+  <section id="start-screen" class="overlay">
+    <div class="card">
+      <div class="flags">🥊 🏆 🥊</div>
+      <h1>Boxe na Aldeia</h1>
+      <p class="subtitle">Você luta contra o NPC! <b>A</b> soco rápido, <b>B</b> soco forte, <b>C</b> defesa — e quando a barra verde de especial encher, <b>toque rápido no C</b> dispara o socão especial — e <b>segurar o C defende sempre</b>, inclusive contra soco de presente! Setas aproximam/afastam.</p>
+      <p class="subtitle">Quem manda <b>presente ajuda o NPC</b> 😈 com soco mais forte — mas dá pra <b>defender segurando o C</b>! e a cada <b>100 curtidas</b> o especial dos dois lutadores sobe!</p>
+      <p class="anyone">Qualquer pessoa pode jogar! Coloque seu @ do TikTok pra os presentes da sua live entrarem no jogo</p>
+      <div class="account-row">
+        <input id="account" type="text" placeholder="@ da live" autocomplete="off" autocapitalize="none">
+        <button id="account-use">Usar</button>
+      </div>
+      <div class="account-row small">
+        <button id="account-main">Conta principal</button>
+        <button id="account-test">Conta de teste</button>
+        <button id="sound-toggle">Som: sim</button>
+        <button id="fullscreen">⛶ Tela cheia</button>
+      </div>
+      <button id="start-btn" class="big-btn">🥊 LUTAR!</button>
+    </div>
+  </section>
+
+  <section id="ko-screen" class="overlay hidden">
+    <div class="card">
+      <h1 id="ko-title">NOCAUTE!</h1>
+      <p class="subtitle" id="ko-sub"></p>
+      <p class="subtitle" id="ko-next">Próximo round já já...</p>
+    </div>
+  </section>
+
+  <section id="paused-screen" class="overlay hidden">
+    <div class="card">
+      <h1>⏸ PAUSADO</h1>
+      <button id="resume-btn" class="big-btn">▶ CONTINUAR</button>
+    </div>
+  </section>
+
+  <aside id="test-panel" class="hidden">
+    <h2>🧪 Teste <button id="test-close">✕</button></h2>
+    <div class="account-row">
+      <input id="test-name" type="text" placeholder="nome de teste" value="Teste">
+    </div>
+    <h3>Presentes de teste (ajudam o NPC)</h3>
+    <div id="test-grid" class="test-grid"></div>
+    <button id="test-likes" class="big-btn small-btn">❤️ +100 curtidas</button>
+    <button id="test-special" class="big-btn small-btn">⭐ Encher meu especial</button>
+  </aside>
+  <div id="hold-zone"></div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
