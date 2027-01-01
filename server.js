@@ -128,7 +128,7 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const data = JSON.parse(body || '{}');
-        const ev = data.like ? { type:'like', demo:true, from:String(data.from||'Teste').slice(0,40), count:Number(data.count||100) }
+        const ev = data.like ? demoLikeEvent(data.from, data.count, data.avatar)
           : data.share ? demoShareEvent(data.from, data.avatar)
           : demoGiftEvent(data.gift, data.from, data.avatar);
         broadcast(ev);
@@ -194,6 +194,17 @@ function demoShareEvent(from, avatar) {
     uniqueId: null
   };
 }
+function demoLikeEvent(from, count, avatar) {
+  return {
+    type: 'like',
+    demo: true,
+    from: String(from || 'Teste').slice(0, 40),
+    // Curtida de teste não tem fotinha: o jogo mostra a inicial do nome.
+    avatar: avatarOf({ profilePictureUrl: avatar }),
+    uniqueId: null,
+    count: Math.max(1, Math.min(1000, Number(count || 100) || 100))
+  };
+}
 function demoGiftEvent(gift, from, avatar) {
   const key = DEMO_NAMES[gift] ? gift : giftKeyOf(gift);
   return {
@@ -216,7 +227,7 @@ wss.on('connection', (ws) => {
     let data;
     try { data = JSON.parse(raw); } catch (e) { return; }
     if (data.type === 'demoLike') {
-      broadcast({ type:'like', demo:true, from:String(data.from||'Teste').slice(0,40), count:Number(data.count||100) });
+      broadcast(demoLikeEvent(data.from, data.count, data.avatar));
     } else if (data.type === 'demo') {
       broadcast(data.share ? demoShareEvent(data.from, data.avatar)
         : demoGiftEvent(data.gift, data.from, data.avatar));
@@ -397,7 +408,10 @@ async function connectTikTok() {
   connection.on(WebcastEvent.LIKE, (data) => {
     if (!mine()) return;
     noteLiveEvent(gen);
-    broadcast({ type: 'like', from: userNameOf(data), count: Number(data.likeCount || 1) });
+    // LIKE também traz usuário/foto (mesmos campos do presente): repassa
+    // nome, avatar e uniqueId pro jogo contar curtidas por pessoa.
+    broadcast({ type: 'like', from: userNameOf(data), avatar: avatarOf(data),
+      uniqueId: uniqueIdOf(data), count: Number(data.likeCount || 1) });
   });
   connection.on(WebcastEvent.FOLLOW, (data) => {
     if (mine()) noteLiveEvent(gen);
