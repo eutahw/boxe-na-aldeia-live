@@ -119,6 +119,7 @@ const state = {
   likers: {}, // curtidas por pessoa na partida: nome/foto + total de cada conta
   likeCelebration: null, likeCelebrationQueue: [], // marco de 100x da mesma pessoa, um por vez
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
+  endCardAt: Infinity, // quando o cartão de fim entra (depois da animação dos personagens)
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0'
@@ -494,7 +495,13 @@ function endRound(winner, reason) {
   }
   $('next-match-btn').classList.toggle('hidden', !state.matchOver); // botão só no fim da partida
   renderHelpersRanking(); // ranking de quem mais ajudou/atrapalhou (só no fim da partida)
-  setTimeout(() => { if (state.phase === 'ko' && !state.paused) $('ko-screen').classList.remove('hidden'); }, state.matchOver ? 4200 : 1600); // campeão pula / perdedor cai antes do cartão
+  // Cartão só depois da animação inteira dos personagens: na luta final a
+  // derrota leva ~5,5s (cansado -> joelhos -> caído -> sentado/deitado) e a
+  // comemoração toca junto; o cartão (campeão + ranking) entra aos 6s, com
+  // a tela só dos personagens até lá. Entre rounds continua 1,6s.
+  // Amarrado ao relógio do jogo (state.time): pausar congela a espera junto.
+  $('ko-screen').classList.add('hidden');
+  state.endCardAt = state.time + (state.matchOver ? 6 : 1.6);
 }
 function startRound() {
   for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
@@ -511,7 +518,7 @@ function startRound() {
   state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
   state.playerFace = null; state.playerFans = [];
   for (const liker of Object.values(state.likers)) liker.roundMilestones = 0; // teto de marcos 100x por round
-  state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
+  state.roundEndsAt = state.time + ROUND_TIME; state.endReason = ''; state.endCardAt = Infinity;
   pickNextArena(); // arena nova sorteada a cada round, sem repetir a anterior
   state.crowdWaveEnv = 0; state.crowdWaveUntil = 0; state.nextCrowdWaveAt = state.time + 6 + Math.random() * 7;
   $('ko-screen').classList.add('hidden');
@@ -1853,11 +1860,19 @@ function draw() {
   drawHud();
   if (state.phase === 'fight') drawLegend();
   if (state.phase === 'ko') {
-    ctx.textAlign = 'center';
-    ctx.font = '900 ' + Math.round(clamp(W * 0.13, 44, 96)) + 'px Arial';
-    ctx.fillStyle = '#ff1744'; ctx.strokeStyle = '#fff59d'; ctx.lineWidth = 8;
-    const big = state.matchOver ? 'FIM DA LUTA!' : state.endReason === 'nocaute' ? 'NOCAUTE!' : 'TEMPO!';
-    ctx.strokeText(big, W / 2, H * 0.34); ctx.fillText(big, W / 2, H * 0.34);
+    // letreiro grande só no começo; depois some pra animação dos
+    // personagens tocar limpa até o cartão entrar
+    const bigAge = state.time - state.koAt;
+    const bigAlpha = state.matchOver ? clamp(1 - (bigAge - 2.2) / 0.6, 0, 1) : 1;
+    if (bigAlpha > 0) {
+      ctx.save(); ctx.globalAlpha = bigAlpha;
+      ctx.textAlign = 'center';
+      ctx.font = '900 ' + Math.round(clamp(W * 0.13, 44, 96)) + 'px Arial';
+      ctx.fillStyle = '#ff1744'; ctx.strokeStyle = '#fff59d'; ctx.lineWidth = 8;
+      const big = state.matchOver ? 'FIM DA LUTA!' : state.endReason === 'nocaute' ? 'NOCAUTE!' : 'TEMPO!';
+      ctx.strokeText(big, W / 2, H * 0.34); ctx.fillText(big, W / 2, H * 0.34);
+      ctx.restore();
+    }
   }
 }
 
@@ -1913,6 +1928,8 @@ function frame(now) {
         endRound(p.hp === n.hp ? null : p.hp > n.hp ? p : n, 'tempo');
       }
     } else if (state.phase === 'ko') {
+      // cartão de fim entra só quando a animação dos personagens termina
+      if (state.time >= state.endCardAt) $('ko-screen').classList.remove('hidden');
       p.duckAnim = Math.max(0, p.duckAnim - dt / 0.22); // levanta se o round acabou agachado
       // campeão vai pro meio do ringue pulando; perdedor pro canto
       for (const f of [p, n]) {
