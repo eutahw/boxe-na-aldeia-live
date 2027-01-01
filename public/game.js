@@ -23,11 +23,13 @@
  * do sprite — os golpes acertam frente a frente, sem colar os corpos.
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
  * e a próxima luta só começa quando o Tahw apertar o botão.
- * Torcida ambiente sobe com os golpes. Quatro arenas de fundo (azul neon,
- * aldeia no pôr do sol, noite de lua cheia e mata de dia; imagens dele
- * recortadas sem o HUD desenhado), sorteadas a cada round sem repetir a
- * mesma em sequência, cada uma com seu efeito de ambiente atrás dos
- * lutadores: luzinhas da torcida, poeira leve, vagalumes ou folhas.
+ * Torcida ambiente sobe com os golpes. Sete arenas de fundo (azul neon,
+ * aldeia no pôr do sol, noite de lua cheia, mata de dia, galpão urbano,
+ * templo de pedra e subaquática; imagens dele), sorteadas a cada round
+ * sem repetir a mesma em sequência, cada uma com seu efeito de ambiente
+ * atrás dos lutadores: luzinhas da torcida, poeira leve, vagalumes,
+ * folhas, fagulhas, poeira/folhas do templo ou bolhas subindo. Nas três
+ * arenas novas a torcida de curtidas senta na arquibancada desenhada.
  * Especial com animação própria dos dois (soco de fogo do Tahw, soco de
  * energia azul do Chat): só dispara com a barrinha cheia, sequência
  * inteira prepara -> soco -> guarda, impacto no frame do golpe.
@@ -914,18 +916,25 @@ $('test-special').onclick = () => { state.player.special = 100; updateSpecialBtn
 function px(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
 
 // ------------------------------------------------------------- arenas
-// Quatro cenários que o Tahw mandou, recortados ABAIXO do HUD desenhado
-// nas imagens (sem duplicar TAHW/CHAT/VS/ROUND) e otimizados. A cada
-// round uma arena é SORTEADA, diferente da anterior (sem repetir a mesma
-// em sequência), com fade rápido na troca. O chão de cada imagem fica a
-// ~75-77% da altura dela; alinhamos esse ponto com os pés dos lutadores
-// (floorY), em cover, sem distorcer. Se a imagem não carregar, cai pro
+// Sete cenários que o Tahw mandou, otimizados (~720px; os quatro
+// primeiros recortados ABAIXO do HUD desenhado nas imagens, sem duplicar
+// TAHW/CHAT/VS/ROUND). A cada round uma arena é SORTEADA, diferente da
+// anterior (sem repetir a mesma em sequência), com fade rápido na troca.
+// O chão de cada imagem fica a ~75-80% da altura dela; alinhamos esse
+// ponto com os pés dos lutadores (floorY), em cover, sem distorcer.
+// Nas três novas, `fans` é a fração da altura da imagem onde fica a
+// arquibancada desenhada: a torcida de curtidas senta ali (ver
+// drawLikeFans). Sem `fans` (arenas antigas), a fileira fica na posição
+// padrão das constantes LIKE_FANS_*. Se a imagem não carregar, cai pro
 // fundo desenhado (drawCrowd + drawRing).
 const ARENAS = [
   { id: 'azul', src: 'img/arena.jpg', floor: 0.77, effect: 'lights', bg: ['#0a1e5e', '#050a2e'] },
   { id: 'por-do-sol', src: 'img/arena-por-do-sol.jpg', floor: 0.75, effect: 'dust', bg: ['#3b1054', '#7a2a12'] },
   { id: 'noite', src: 'img/arena-noite.jpg', floor: 0.75, effect: 'fireflies', bg: ['#0b1038', '#05071f'] },
-  { id: 'mata', src: 'img/arena-mata.jpg', floor: 0.75, effect: 'leaves', bg: ['#0d4d7a', '#123d1e'] }
+  { id: 'mata', src: 'img/arena-mata.jpg', floor: 0.75, effect: 'leaves', bg: ['#0d4d7a', '#123d1e'] },
+  { id: 'galpao', src: 'img/arena-galpao.jpg', floor: 0.80, fans: 0.535, effect: 'sparks', bg: ['#2a0a2e', '#7a1a12'] },
+  { id: 'templo', src: 'img/arena-templo.jpg', floor: 0.80, fans: 0.50, effect: 'temple', bg: ['#3b1054', '#7a2a12'] },
+  { id: 'subaquatica', src: 'img/arena-subaquatica.jpg', floor: 0.80, fans: 0.54, effect: 'bubbles', bg: ['#062a5e', '#041a3d'] }
 ];
 for (const a of ARENAS) {
   a.img = new Image(); a.ready = false;
@@ -1013,8 +1022,8 @@ function drawAmbient(effect, floorY) {
       ctx.fillStyle = 'rgba(230,255,170,' + (0.25 + pulse * 0.75).toFixed(3) + ')'; // pontinho
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
     }
-  } else if (effect === 'leaves') { // mata de dia: folhinhas caindo devagar
-    for (const p of ambientParticles.slice(0, 22)) {
+  } else if (effect === 'leaves' || effect === 'temple') { // mata/templo: folhinhas caindo devagar
+    for (const p of ambientParticles.slice(0, effect === 'temple' ? 14 : 22)) {
       const fall = (p.y + t * 0.016 * p.speed) % 1;
       const x = p.x * W + Math.sin(t * 0.8 + p.phase) * p.sway;
       const y = 110 + fall * Math.max(60, floorY - 110);
@@ -1022,6 +1031,42 @@ function drawAmbient(effect, floorY) {
       ctx.fillStyle = 'rgba(102,187,106,0.75)';
       ctx.fillRect(-p.size * 1.6, -p.size * 0.7, p.size * 3.2, p.size * 1.4);
       ctx.restore();
+    }
+    if (effect === 'temple') { // templo: poeira dourada leve junto das folhas
+      for (const p of ambientParticles.slice(14, 36)) {
+        const x = (((p.x + t * 0.008 * p.speed) % 1.05) - 0.025) * W + Math.sin(t * 0.4 + p.phase) * p.sway;
+        const y = floorY - (0.04 + p.y * 0.34) * H + Math.sin(t * 0.6 + p.phase * 2) * 5;
+        const alpha = 0.10 + 0.16 * (0.5 + 0.5 * Math.sin(t * 0.9 + p.phase));
+        ctx.fillStyle = 'rgba(255,214,150,' + alpha.toFixed(3) + ')';
+        ctx.fillRect(x, y, p.size, p.size);
+      }
+    }
+  } else if (effect === 'bubbles') { // subaquática: bolhas subindo devagar
+    for (const p of ambientParticles.slice(0, 30)) {
+      const rise = (p.y + t * 0.022 * p.speed) % 1;
+      const x = p.x * W + Math.sin(t * 0.9 + p.phase) * 8;
+      const y = floorY + 30 - rise * Math.max(80, floorY - 60);
+      const r = 1.6 + p.size * 1.5;
+      const alpha = 0.18 + 0.30 * (0.5 + 0.5 * Math.sin(t * 1.3 + p.phase * 2));
+      ctx.strokeStyle = 'rgba(180,235,255,' + alpha.toFixed(3) + ')';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(230,250,255,' + (alpha * 0.8).toFixed(3) + ')'; // brilhinho
+      ctx.fillRect(x - r * 0.4, y - r * 0.5, 1.6, 1.6);
+    }
+  } else if (effect === 'sparks') { // galpão: fagulhas subindo dos fogos nas laterais
+    for (const p of ambientParticles.slice(0, 30)) {
+      const rise = (p.y + t * 0.05 * p.speed) % 1;
+      const side = p.phase > Math.PI ? 0.06 : 0.94; // tambores de fogo dos dois lados
+      const x = (side + (p.x - 0.5) * 0.10) * W + Math.sin(t * 2.2 + p.phase * 3) * 10 * rise;
+      const y = floorY + 10 - rise * H * 0.38;
+      const flicker = 0.35 + 0.65 * Math.abs(Math.sin(t * (2 + p.speed) + p.phase * 5));
+      const alpha = (1 - rise) * flicker;
+      if (alpha < 0.04) continue;
+      ctx.fillStyle = 'rgba(255,160,60,' + (alpha * 0.35).toFixed(3) + ')'; // halo
+      ctx.fillRect(x - p.size, y - p.size, p.size * 2, p.size * 2);
+      ctx.fillStyle = 'rgba(255,220,130,' + alpha.toFixed(3) + ')'; // fagulha
+      ctx.fillRect(x - p.size / 2, y - p.size / 2, p.size, p.size);
     }
   }
 }
@@ -1701,7 +1746,18 @@ function drawLikeFans(floorY) {
   if (!active.length) return;
   const spacing = Math.min(W * LIKE_FANS_WIDTH_RATIO / LIKE_FANS_MAX, LIKE_FANS_SPACING_MAX);
   const r = clamp(spacing * 0.34, 10, 24);
-  const cy = Math.max(floorY * LIKE_FANS_Y_RATIO, LIKE_FANS_MIN_Y);
+  // Arena com arquibancada desenhada (galpão/templo/subaquática): a
+  // fileira senta na altura da arquibancada da imagem (arena.fans, via
+  // layout em cover). Nas antigas, posição padrão. O clamp segura a
+  // fileira fora do HUD e acima dos lutadores quando o cover corta a
+  // arquibancada (ex.: tela horizontal).
+  let cy = Math.max(floorY * LIKE_FANS_Y_RATIO, LIKE_FANS_MIN_Y);
+  const arena = ARENAS[state.arenaIndex];
+  if (arena && arena.fans) {
+    const layout = arenaLayout(arena, floorY);
+    if (layout) cy = clamp(layout.dy + arena.fans * layout.dh,
+      LIKE_FANS_MIN_Y, Math.max(LIKE_FANS_MIN_Y, floorY - 72));
+  }
   const startX = W / 2 - (active.length - 1) * spacing / 2; // fileira centralizada
   // faixa da arquibancada atrás da fileira (bancada), sem cobrir o HUD
   ctx.save();
