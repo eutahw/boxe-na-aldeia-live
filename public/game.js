@@ -15,8 +15,9 @@
  * Donut e Capivara; Bengala Doce, Amo você e Mãos coração seguem emoji.
  * Legenda separada por lado: esquerda = te ajudam, direita = ajudam o Chat.
  * Os DOIS lutadores são sprites dele (Tahw vermelho, Chat azul espelhado).
- * Agachar desvia do soco (X do controle / ↓ / botão na tela); o Chat
- * também agacha às vezes pra esquivar. Compartilhar não tem efeito.
+ * Agachar desvia do soco (X do controle / ↓ / botão na tela), com a
+ * animação dele abaixando/levantando (tahw-duck1..8); o Chat também
+ * agacha às vezes pra esquivar. Compartilhar não tem efeito.
  * Espaçamento da luta: distância mínima corporal entre os lutadores
  * (nunca um por cima do outro) e alcance do soco pelo braço esticado
  * do sprite — os golpes acertam frente a frente, sem colar os corpos.
@@ -79,7 +80,7 @@ const BANNER_SECONDS = 5; // mensagem de presente fica um pouquinho mais na tela
 // ------------------------------------------------------------- estado
 function fighter(name, x, dir, glove, skin) {
   return { name, x, dir, glove, skin, hp: 100, special: 0, wins: 0,
-    punchT: 0, punchKind: '', hurtT: 0, block: false, duck: false, duckUntil: 0, ko: false, koT: 0,
+    punchT: 0, punchKind: '', hurtT: 0, block: false, duck: false, duckUntil: 0, duckAnim: 0, ko: false, koT: 0,
     cool: 0, bobSeed: Math.random() * 9, prevX: x, walkPhase: Math.random() * 9, moving: 0,
     celebrateUntil: 0, tired: false, moveDir: 0, roundDown: false }; // comemoração / cansado / caído no round
 }
@@ -420,7 +421,7 @@ function endRound(winner, reason) {
   // Perdedor fica caído (nocaute) ou sentado/cansado no canto.
   const champF = state.player.wins > state.npc.wins ? state.player
     : state.npc.wins > state.player.wins ? state.npc : null;
-  for (const f of [state.player, state.npc]) { f.celebrateUntil = 0; f.tired = false; f.roundDown = false; f.block = false; f.duck = false; f.duckUntil = 0; f.punchT = 0; }
+  for (const f of [state.player, state.npc]) { f.celebrateUntil = 0; f.tired = false; f.roundDown = false; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.punchT = 0; }
   if (state.matchOver) {
     if (champF) {
       champF.celebrateUntil = Infinity; // comemora até apertar PRÓXIMA LUTA
@@ -459,7 +460,7 @@ function endRound(winner, reason) {
   setTimeout(() => { if (state.phase === 'ko' && !state.paused) $('ko-screen').classList.remove('hidden'); }, state.matchOver ? 4200 : 1600); // campeão pula / perdedor cai antes do cartão
 }
 function startRound() {
-  for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
+  for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
   state.roundWinner = null;
   state.confetti = [];
   // largada frente a frente, um pouco fora do alcance: precisam avançar
@@ -894,6 +895,7 @@ function fighterScale() { return Math.min(W / 340, H / 600); }
 // frames têm 288x256, pés em y=248 e corpo alinhado à esquerda (x=24).
 const TAHW_SPRITE_NAMES = ['idle', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6',
   'punch1', 'punch2', 'block', 'hurt',
+  'duck1', 'duck2', 'duck3', 'duck4', 'duck5', 'duck6', 'duck7', 'duck8', // agachamento: abaixando -> fundo -> levantando
   'celeb1', 'celeb2', 'celeb3', 'celeb4', 'celeb5', // comemoração pulando alegre
   'lose1', 'lose2', 'lose3', 'lose4', 'lose5', 'lose6']; // derrota: cansado -> caído -> sentado triste
 const tahwSprites = {};
@@ -905,6 +907,15 @@ for (const name of TAHW_SPRITE_NAMES) {
 function tahwSprite(name) {
   const im = tahwSprites[name];
   return im && im.complete && im.naturalWidth ? im : null;
+}
+// Animação de agachamento dele: duckAnim vai de 0 (de pé) a 1 (agachado
+// fundo). Segurando, desce duck1->duck5 e segura no fundo; soltou,
+// levanta duck6->duck8 e volta pra guarda. A esquiva vale enquanto
+// f.duck (segurando), igual antes.
+function tahwDuckFrame(f) {
+  const t = clamp(f.duckAnim, 0, 1);
+  if (f.duck) return 'duck' + (1 + Math.min(4, Math.floor(t * 5))); // abaixando, segura duck5 no fundo
+  return t > 0.66 ? 'duck6' : t > 0.33 ? 'duck7' : t > 0.08 ? 'duck8' : 'idle'; // levantando de volta à guarda
 }
 function drawTahwSprite(f, floorY) {
   const idle = tahwSprite('idle');
@@ -920,6 +931,7 @@ function drawTahwSprite(f, floorY) {
   const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
   const bob = defeated || roundLost ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
     : celebrating ? -jump * 26 * s
+    : f.duck || f.duckAnim > 0 ? 0 // agachando/levantando: pés plantados no chão
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
   // escolha do frame pela ação
   let name = 'idle';
@@ -943,8 +955,8 @@ function drawTahwSprite(f, floorY) {
     const ext = Math.sin((0.28 - f.punchT) / 0.28 * Math.PI);
     name = ext > 0.5 || f.punchKind === 'special' ? 'punch2' : 'punch1';
   }
-  else if (f.duck) name = 'block'; // agachado desviando (frame de defesa agachada)
-  else if (f.block) name = 'block';
+  else if (f.duck || f.duckAnim > 0) name = tahwDuckFrame(f); // agachamento animado dele (duck1..8)
+  else if (f.block) name = 'block'; // defesa com frame próprio
   else if (f.hurtT > 0.08) name = 'hurt';
   else if (f.moving > 0.15 && !celebrating) {
     let idx = Math.floor(f.walkPhase / 1.1) % 6;
@@ -1436,6 +1448,8 @@ function frame(now) {
     }
     if (state.phase === 'fight') {
       p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko; // agachado desvia, mas não anda nem soca
+      // progresso da animação de agachamento: ~0,22s pra descer/levantar
+      p.duckAnim = clamp(p.duckAnim + (p.duck ? dt : -dt) / 0.22, 0, 1);
       p.block = input.block && !p.duck;
       n.duck = state.time < n.duckUntil && !n.ko;
       // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
@@ -1454,6 +1468,7 @@ function frame(now) {
         endRound(p.hp === n.hp ? null : p.hp > n.hp ? p : n, 'tempo');
       }
     } else if (state.phase === 'ko') {
+      p.duckAnim = Math.max(0, p.duckAnim - dt / 0.22); // levanta se o round acabou agachado
       // campeão vai pro meio do ringue pulando; perdedor pro canto
       for (const f of [p, n]) {
         const bothCeleb = state.time < p.celebrateUntil && state.time < n.celebrateUntil; // empate
