@@ -31,8 +31,8 @@
       <div class="flags">🥊 🏆 🥊</div>
       <h1>Boxe na Aldeia</h1>
       <p class="subtitle">Você luta contra o Chat! <b>A</b> soco rápido, <b>B</b> soco forte, <b>C</b> defesa — e quando a barra verde de especial encher, <b>toque rápido no C</b> dispara o socão especial — e <b>segurar o C defende sempre</b>, inclusive contra soco de presente! Setas aproximam/afastam.</p>
-      <p class="subtitle">Quem manda <b>presente ajuda o Chat</b> 😈 com soco mais forte — mas dá pra <b>defender segurando o C</b>! e a cada <b>100 curtidas</b> o especial dos dois lutadores sobe! A foto de quem manda aparece <b>na cara do Chat</b> e fica atrás dele até o fim do round.</p>
-      <p class="subtitle">🥊 Partida <b>melhor de 5 rounds</b> (60s cada, vença 3) — presente de <b>10+ moedas</b> deixa o Chat <b>🔥 FURIOSO</b> e mais forte até o fim do round!</p>
+      <p class="subtitle">Só <b>8 presentes</b>: 💚 <b>te ajudam</b> — 🍬 Bengala Doce (1) escudo, 💗 Amo você (1) vida, 🫶 Mãos coração (5) rapidez, 🦫 Capivara (30) cura grande. 😈 <b>Ajudam o Chat</b> — 🌹 Rosa (1) soco forte, GG (1) combo, 🦖 Mini Dino (10) Chat <b>🔥 FURIOSO</b>, 🍩 Donut (30) cura grande. Soco de presente dá pra <b>defender segurando o C</b>!</p>
+      <p class="subtitle">🥊 Partida <b>melhor de 5 rounds</b> (60s cada, vença 3). A cada <b>100 curtidas</b> o especial dos dois sobe! A foto de quem manda aparece <b>na cara de quem foi ajudado</b> e fica atrás dele até o fim do round. No fim, <b>ranking de quem mais ajudou</b> cada lado, com foto e nome!</p>
       <p class="anyone">Qualquer pessoa pode jogar! Coloque seu @ do TikTok pra os presentes da sua live entrarem no jogo</p>
       <div class="account-row">
         <input id="account" type="text" placeholder="@ da live" autocomplete="off" autocapitalize="none">
@@ -52,7 +52,8 @@
     <div class="card">
       <h1 id="ko-title">NOCAUTE!</h1>
       <p class="subtitle" id="ko-sub"></p>
-      <p class="subtitle" id="ko-next">Próximo round já já...</p>
+      <div id="helpers-ranking" class="hidden"></div>
+    <p class="subtitle" id="ko-next">Próximo round já já...</p>
     </div>
   </section>
 
@@ -68,7 +69,7 @@
     <div class="account-row">
       <input id="test-name" type="text" placeholder="nome de teste" value="Teste">
     </div>
-    <h3>Presentes de teste (ajudam o Chat)</h3>
+    <h3>Presentes de teste (4 te ajudam · 4 ajudam o Chat)</h3>
     <div id="test-grid" class="test-grid"></div>
     <button id="test-likes" class="big-btn small-btn">❤️ +100 curtidas</button>
     <button id="test-special" class="big-btn small-btn">⭐ Encher meu especial</button>

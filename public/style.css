@@ -52,3 +52,19 @@ html,body{width:100%;height:100%;overflow:hidden;background:#160a2e;font-family:
   #pause-btn{bottom:104px}
   .card{padding:14px 20px}.subtitle{font-size:14px}
 }
+
+/* ranking de quem mais ajudou, na tela final de campeão */
+#helpers-ranking{margin:14px 0 4px;text-align:left}
+#helpers-ranking h2{font-size:20px;color:#ffd54f;text-align:center;margin-bottom:10px}
+.helpers-cols{display:flex;gap:12px}
+.helpers-col{flex:1;min-width:0;background:rgba(255,255,255,.06);border-radius:14px;padding:10px}
+.helpers-col h3{font-size:15px;text-align:center;margin-bottom:8px}
+.helpers-col.tahw h3{color:#69f0ae}
+.helpers-col.chat h3{color:#ffab91}
+.helper-row{display:flex;align-items:center;gap:7px;padding:4px 0;font-weight:700;font-size:13px}
+.helper-pos{flex:none;width:26px;color:#ffd54f}
+.helper-avatar{flex:none;width:34px;height:34px;border-radius:50%;object-fit:cover;background:#6a1b9a;border:2px solid #ffd54f;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff}
+.helper-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.helper-coins{flex:none;color:#ffe082;font-size:12px}
+.helper-empty{text-align:center;color:rgba(255,255,255,.65);font-weight:700;font-size:13px;padding:8px 0}
+@media (max-width:420px){.helpers-cols{gap:8px}.helper-coins{font-size:11px}.helper-name{font-size:12px}}
