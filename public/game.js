@@ -16,8 +16,10 @@
  * Legenda separada por lado: esquerda = te ajudam, direita = ajudam o Chat.
  * Os DOIS lutadores são sprites dele (Tahw vermelho, Chat azul espelhado).
  * Agachar desvia do soco (X do controle / ↓ / botão na tela); o Chat
- * também agacha às vezes pra esquivar. Compartilhar enche +25 do especial
- * do Tahw, com trava de 2 min por pessoa e fila curta (anti-spam).
+ * também agacha às vezes pra esquivar. Compartilhar não tem efeito.
+ * Espaçamento da luta: distância mínima corporal entre os lutadores
+ * (nunca um por cima do outro) e alcance do soco pelo braço esticado
+ * do sprite — os golpes acertam frente a frente, sem colar os corpos.
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
  * e a próxima luta só começa quando o Tahw apertar o botão.
  * Torcida ambiente sobe com os golpes. Arena azul de fundo (img/arena.jpg,
@@ -84,8 +86,8 @@ function fighter(name, x, dir, glove, skin) {
 const state = {
   phase: 'menu', // menu | fight | ko
   paused: false, round: 1, time: 0,
-  player: fighter('TAHW', 0.30, 1, '#e53935', '#c68642'),
-  npc: fighter('CHAT', 0.70, -1, '#1e88e5', '#e0ac69'),
+  player: fighter('TAHW', 0.26, 1, '#e53935', '#c68642'),
+  npc: fighter('CHAT', 0.74, -1, '#1e88e5', '#e0ac69'),
   likes: 0, likeTotal: 0,
   giftQueue: [], bannerUntil: 0, bannerActive: false,
   script: [], // ações agendadas do Chat {at, fn}
@@ -101,9 +103,42 @@ const state = {
   aiNext: 0, koAt: 0, legendScroll: 0, sound: localStorage.getItem('boxe-sound') !== '0'
 };
 const input = { left: false, right: false, block: false, duck: false };
-const RANGE = 0.30; // distância máxima do soco (fração da largura)
 const MAX_ROUNDS = 5, ROUND_TIME = 60; // melhor de 5, 60s por round
 const dist = () => Math.abs(state.npc.x - state.player.x);
+// ------------------------------------------------------------- espaçamento
+// Geometria medida nos sprites (288x256 desenhados com 31u de altura,
+// u = 6 * fighterScale() px): a frente do corpo em guarda fica a ~10,1u
+// do centro de cada lutador e a luva do murro esticado chega a ~14,8u
+// (rápido) / ~17,6u (forte). Distância e alcance são calculados nessa
+// unidade e convertidos pra fração da largura, então valem igual no
+// celular em pé e deitado: eles param frente a frente SEM um ficar por
+// cima do outro, e o golpe acerta com o braço esticado.
+const BODY_FRONT_U = 10.1; // frente do corpo (com cocar) a partir do centro
+const MIN_GAP_U = 21.5; // distância mínima entre centros: corpos separados
+const RANGE_U = { fast: 24.5, strong: 27.5, special: 28.5 }; // luva alcança a frente do oponente
+const uPx = () => 6 * fighterScale(); // px por unidade u na tela atual
+const toFrac = (u) => u * uPx() / Math.max(1, W); // unidade u -> fração da largura
+const minGap = () => toFrac(MIN_GAP_U);
+const rangeFor = (kind) => toFrac(RANGE_U[kind] || RANGE_U.strong);
+function ringBounds() { // centro não sai do ringue (costas do sprite dentro da tela)
+  const lo = clamp(toFrac(9), 0.07, 0.18);
+  return { lo, hi: 1 - lo };
+}
+// Colisão corporal: se tentarem passar um pelo outro, empurram um ao
+// outro suavemente (metade pra cada lado); no canto, quem tem espaço cede.
+function resolveSpacing() {
+  if (state.phase !== 'fight') return;
+  const p = state.player, n = state.npc, gap = minGap(), b = ringBounds();
+  p.x = clamp(p.x, b.lo, b.hi); n.x = clamp(n.x, b.lo, b.hi);
+  let overlap = gap - (n.x - p.x);
+  if (overlap <= 0) return;
+  p.x = clamp(p.x - overlap / 2, b.lo, b.hi);
+  n.x = clamp(n.x + overlap / 2, b.lo, b.hi);
+  overlap = gap - (n.x - p.x);
+  if (overlap <= 0) return;
+  if (n.x >= b.hi - 1e-9) p.x = Math.max(b.lo, n.x - gap); // Chat no canto: Tahw para na distância
+  else if (p.x <= b.lo + 1e-9) n.x = Math.min(b.hi, p.x + gap); // Tahw no canto: Chat para na distância
+}
 const difficulty = () => 1 + state.player.wins * 0.18; // sobe a cada round que Tahw vence
 
 // ------------------------------------------------------------- som
@@ -257,7 +292,7 @@ function schedule(delay, fn) { state.script.push({ at: state.time + delay, fn })
 function hit(attacker, defender, dmg, kind) {
   if (state.phase !== 'fight' || defender.ko) return false;
   attacker.punchT = 0.28; attacker.punchKind = kind;
-  if (dist() > RANGE) { sfx.whiff(); return false; } // dá pra sair do alcance também
+  if (dist() > rangeFor(kind)) { sfx.whiff(); return false; } // longe demais: braço esticado não alcança
   if (defender.duck) { // agachado: o soco passa por cima, sem dano
     sfx.whiff(); crowdExcite(0.18);
     state.dodgeFxUntil = state.time + 0.8; state.dodgeFxX = defender.x;
@@ -283,7 +318,11 @@ function hit(attacker, defender, dmg, kind) {
   } else if (state.crowdHeat > 0.65 && Math.random() < 0.4) crowdShout(0.35);
   defender.hp = Math.max(0, defender.hp - final);
   defender.hurtT = blocked ? 0.12 : 0.3;
-  if (!blocked) defender.x = clamp(defender.x + attacker.dir * 0.012, 0.12, 0.88);
+  if (!blocked) { // empurrãozinho do golpe, sem atravessar o oponente nem sair do ringue
+    const b = ringBounds();
+    defender.x = clamp(defender.x + attacker.dir * toFrac(0.7), b.lo, b.hi);
+    resolveSpacing();
+  }
   attacker.special = Math.min(100, attacker.special + (kind === 'special' ? 0 : 6));
   defender.special = Math.min(100, defender.special + 5);
   if (defender.hp <= 0) knockOut(attacker, defender);
@@ -298,7 +337,7 @@ function playerPunch(kind) {
   // Chat às vezes agacha pra desviar do soco (forte/especial é mais
   // difícil de esquivar; sobe um pouquinho conforme o Tahw vence rounds)
   const n = state.npc;
-  if (!n.ko && !n.duck && dist() <= RANGE * 1.15) {
+  if (!n.ko && !n.duck && dist() <= rangeFor(kind) * 1.12) {
     const chance = (kind === 'special' ? 0.08 : kind === 'strong' ? 0.18 : 0.30)
       + Math.min(0.08, state.player.wins * 0.02);
     if (Math.random() < chance) { n.duck = true; n.duckUntil = state.time + 0.45; n.block = false; }
@@ -309,7 +348,10 @@ function playerPunch(kind) {
   else if (kind === 'special') {
     if (p.special < 100) return;
     p.special = 0; p.cool = 0.9; sfx.special();
-    p.x = clamp(state.npc.x - RANGE * 0.8, 0.12, 0.88); // avança pro especial
+    // avança pro especial e para na distância do braço esticado, sem colar
+    const b = ringBounds();
+    p.x = clamp(state.npc.x - Math.max(minGap() * 1.05, rangeFor('special') * 0.85), b.lo, b.hi);
+    resolveSpacing();
     hit(p, state.npc, 20, 'special');
   }
   updateSpecialBtn();
@@ -321,12 +363,18 @@ function npcPunch(kind, gift) {
   const n = state.npc;
   if (state.phase !== 'fight' || n.ko || n.duck) return;
   const d = difficulty() * (state.npcFurioso ? 1.35 : 1); // furioso bate mais forte
-  if (gift && dist() > RANGE * 0.85) n.x = clamp(state.player.x + RANGE * 0.85, 0.12, 0.88);
+  // presente/especial: Chat avança até a distância do braço esticado e
+  // para nela, sem ficar por cima do Tahw
+  const advanceTo = Math.max(minGap() * 1.05, rangeFor(kind) * 0.85);
+  if ((gift || kind === 'special') && dist() > advanceTo) {
+    const b = ringBounds();
+    n.x = clamp(state.player.x + advanceTo, b.lo, b.hi);
+    resolveSpacing();
+  }
   if (kind === 'fast') hit(n, state.player, Math.round((gift ? 5 : 3.5) * d), 'fast');
   else if (kind === 'strong') hit(n, state.player, Math.round((gift ? 13 : 9) * d), 'strong');
   else if (kind === 'special') {
     sfx.special();
-    n.x = clamp(state.player.x + RANGE * 0.8, 0.12, 0.88);
     hit(n, state.player, Math.round(18 * d), 'special');
   }
 }
@@ -414,7 +462,9 @@ function startRound() {
   for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
   state.roundWinner = null;
   state.confetti = [];
-  state.player.x = 0.30; state.npc.x = 0.70;
+  // largada frente a frente, um pouco fora do alcance: precisam avançar
+  const startDist = clamp(rangeFor('strong') * 1.35, minGap() * 1.15, 0.52);
+  state.player.x = 0.5 - startDist / 2; state.npc.x = 0.5 + startDist / 2;
   state.player.special = Math.min(state.player.special, 60);
   state.npc.special = Math.min(state.npc.special, 60);
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
@@ -450,18 +500,22 @@ function aiTick(dt) {
   if (n.ko || p.ko) return;
   if (n.duck) { n.block = false; return; } // agachado esquivando: parado
   // de vez em quando agacha sozinho quando tá perto (esquiva aleatória)
-  if (dist() <= RANGE && Math.random() < dt * 0.12) {
+  if (dist() <= rangeFor('strong') && Math.random() < dt * 0.12) {
     n.duck = true; n.duckUntil = state.time + 0.4 + Math.random() * 0.25; n.block = false; return;
   }
-  const speed = (0.10 + state.player.wins * 0.012) * (state.npcFurioso ? 1.25 : 1);
+  // velocidade na mesma unidade dos sprites (u/s): igual em pé ou deitado
+  const speed = toFrac((5.8 + state.player.wins * 0.7) * (state.npcFurioso ? 1.25 : 1));
   // defesa reativa quando Tahw soca de perto
-  n.block = p.punchT > 0.12 && dist() <= RANGE && Math.random() < 0.45 + state.player.wins * 0.04;
+  n.block = p.punchT > 0.12 && dist() <= rangeFor('strong') && Math.random() < 0.45 + state.player.wins * 0.04;
   const winding = state.time < state.npcWindupUntil;
-  if (winding) { if (dist() > RANGE * 0.85) n.x -= speed * 2.2 * dt; n.block = false; }
-  else if (dist() > RANGE * 0.82) { n.x -= speed * dt; n.block = false; }
+  // avança até a distância de golpe e para nela, sem colar no Tahw
+  // (a colisão corporal em resolveSpacing garante o resto)
+  if (winding) { if (dist() > rangeFor('strong') * 0.92) n.x -= speed * 2.4 * dt; n.block = false; }
+  else if (dist() > rangeFor('fast') * 0.98) { n.x -= speed * dt; n.block = false; }
   else if (Math.random() < dt * 0.25) n.x += speed * dt * 2; // recua às vezes
-  n.x = clamp(n.x, p.x + 0.14, 0.88);
-  if (state.time >= state.aiNext && dist() <= RANGE) {
+  const b = ringBounds();
+  n.x = clamp(n.x, b.lo, b.hi);
+  if (state.time >= state.aiNext && dist() <= rangeFor('strong')) {
     const interval = Math.max(0.55, (1.25 - state.player.wins * 0.09)) * (state.npcFurioso ? 0.8 : 1);
     state.aiNext = state.time + interval * (0.7 + Math.random() * 0.7);
     npcPunch(Math.random() < 0.3 ? 'strong' : 'fast');
@@ -945,7 +999,13 @@ function drawTahwSprite(f, floorY) {
 // Oponente azul que ele mandou (cocar azul com pena vermelha, luva/short
 // azuis), recortado das folhas com o mesmo recorte limpo sem franja branca.
 // Os arquivos estão virados pra direita (como os do Tahw); no desenho o
-// Chat é ESPELHADO (scale -1) pra encarar o Tahw à esquerda.
+// Chat é ESPELHADO (scale -1) pra encarar o Tahw à esquerda. Nos arquivos
+// dele o corpo é alinhado pela FRENTE (x~264 de 288), então a âncora do
+// desenho é -21,8u (não -11u como o Tahw): assim a frente do corpo dele
+// fica a ~10,1u do centro, espelhado igual ao Tahw — sem isso ele nascia
+// deslocado pra cima do oponente. No murro, um avanço (lunge) compensa a
+// luva que nos arquivos não passa da frente do corpo: o braço esticado
+// dele alcança o mesmo que o do Tahw.
 const CHAT_SPRITE_NAMES = ['idle', 'idle2', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6',
   'punch1', 'punch2', 'block', 'duck', 'hurt', 'down',
   'celeb1', 'celeb2', 'celeb3', // vitória/comemoração
@@ -1020,17 +1080,21 @@ function drawChatSprite(f, floorY) {
   const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 ? 1.06 : 1);
   const destW = destH * 288 / 256;
   const drawY = bob - destH * 248 / 256;
+  // avanço do murro (em coords espelhadas, +x = pra cima do Tahw na tela):
+  // luva esticada alcança ~14,8u (rápido) / ~17,6u (forte), igual ao Tahw
+  const lunge = f.punchT > 0 && name === 'punch2' ? 7.5 * u
+    : f.punchT > 0 && name === 'punch1' ? 4.7 * u : 0;
   ctx.imageSmoothingEnabled = false;
   if (f.hurtT > 0 && !f.block && !defeated && !roundLost && Math.floor(state.time * 18) % 2 === 0) {
     ctx.filter = 'brightness(2.2) saturate(0.2)';
   }
-  ctx.drawImage(im, -11 * u, drawY, destW, destH);
+  ctx.drawImage(im, -21.8 * u + lunge, drawY, destW, destH);
   ctx.filter = 'none';
   // windup do presente: luva piscando dourada = aviso pra defender/agachar
   if (!f.ko && state.time < state.npcWindupUntil && f.punchT <= 0 &&
       Math.floor(state.time * 10) % 2 === 0) {
     ctx.fillStyle = 'rgba(255,213,79,0.85)';
-    ctx.beginPath(); ctx.arc(12.5 * u, -20 * u + bob, 2.6 * u, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(11.5 * u, -20 * u + bob, 2.6 * u, 0, Math.PI * 2); ctx.fill();
   }
   if (f.punchKind === 'special' && f.punchT > 0) {
     px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
@@ -1374,13 +1438,16 @@ function frame(now) {
       p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko; // agachado desvia, mas não anda nem soca
       p.block = input.block && !p.duck;
       n.duck = state.time < n.duckUntil && !n.ko;
-      const move = (state.time < state.playerFastUntil ? 0.40 : 0.26) * dt; // Mãos coração: anda rápido
+      // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
+      const move = toFrac(state.time < state.playerFastUntil ? 22.7 : 15) * dt;
       if (!p.block && !p.duck) {
         if (input.left) p.x -= move;
         if (input.right) p.x += move;
       }
-      p.x = clamp(p.x, 0.12, n.x - 0.14);
+      const b = ringBounds();
+      p.x = clamp(p.x, b.lo, b.hi);
       aiTick(dt);
+      resolveSpacing(); // corpos nunca um por cima do outro; empurram suave
       if (p.special >= 100 || n.special >= 100) updateSpecialBtn();
       if (state.phase === 'fight' && state.time >= state.roundEndsAt) {
         // tempo esgotado: vence quem tem mais vida (empate não pontua)
