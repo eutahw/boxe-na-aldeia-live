@@ -100,7 +100,7 @@ const state = {
   script: [], // ações agendadas do Chat {at, fn}
   playerShieldUntil: 0, playerFastUntil: 0, // Bengala Doce / Mãos coração
   npcWindupUntil: 0, // CHAT preparando soco de presente (telegrafia)
-  npcFurioso: false, // Mini Dino: CHAT mais forte até o fim do round
+  npcFurioso: false, npcFuriosoAt: -9, // Mini Dino: CHAT mais forte até o fim do round (aura azul)
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
   helpers: { tahw: {}, chat: {} }, // ranking da partida: quem mais ajudou cada lado
@@ -431,7 +431,7 @@ function endRound(winner, reason) {
   if (winner) winner.wins++;
   state.phase = 'ko'; state.koAt = state.time; state.endReason = reason;
   state.roundWinner = winner === state.player ? 'tahw' : winner === state.npc ? 'chat' : null;
-  state.npcFurioso = false; state.npcWindupUntil = 0; // fúria acaba com o round
+  state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcWindupUntil = 0; // fúria acaba com o round
   state.matchOver = state.player.wins >= 3 || state.npc.wins >= 3 || state.round >= MAX_ROUNDS;
   sfx.bell(); sfx.crowd();
   // Comemoração: campeão da partida pula alegre ~6s no meio do ringue
@@ -488,7 +488,7 @@ function startRound() {
   state.npc.special = Math.min(state.npc.special, 60);
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
   state.npcWindupUntil = 0; state.defendFxUntil = 0;
-  state.npcFurioso = false; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
+  state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.playerFace = null; state.playerFans = [];
   state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
   pickNextArena(); // arena nova sorteada a cada round, sem repetir a anterior
@@ -519,6 +519,7 @@ function aiTick(dt) {
   const n = state.npc, p = state.player;
   if (n.ko || p.ko) return;
   if (n.specialT > 0) { n.block = false; return; } // sequência do especial rodando
+  if (state.npcFurioso && state.time - state.npcFuriosoAt < 0.9) { n.block = false; return; } // transformando: aura explodindo
   if (n.duck) { n.block = false; return; } // agachado esquivando: parado
   // de vez em quando agacha sozinho quando tá perto (esquiva aleatória)
   if (dist() <= rangeFor('strong') && Math.random() < dt * 0.12) {
@@ -555,7 +556,7 @@ function aiTick(dt) {
 // ------------------------------------------------------------- presentes / curtidas
 function activateFurioso() {
   if (state.npcFurioso) return; // não empilha
-  state.npcFurioso = true;
+  state.npcFurioso = true; state.npcFuriosoAt = state.time; // transformação com aura azul
   showToast('🔥 CHAT FURIOSO até o fim do round!');
   crowdExcite(0.5); crowdShout(0.8);
 }
@@ -1134,6 +1135,23 @@ for (const name of CHAT_SPRITE_NAMES) {
   im.src = 'img/chat-' + name + '.png';
   chatSprites[name] = im;
 }
+// Chat FURIOSO (Mini Dino): aura azul até o fim do round. Folhas de fundo
+// preto recortadas sem franja clara/preta (conferido em fundo escuro e
+// claro), canvas largo 384x256, pés em y=248, frente ancorada em x~268,
+// arquivos virados pra direita e espelhados no desenho como os outros.
+const CHAT_FURIOSO_NAMES = ['transform1', 'transform2', 'transform3', 'transform4', 'transform5',
+  'idle', 'idle2', 'walk1', 'walk2', 'walk3', 'walk4', 'punch1', 'punch2', 'block', 'duck', 'hurt',
+  'special1', 'special2', 'special3', 'special4', 'special5'];
+const chatFuriosoSprites = {};
+for (const name of CHAT_FURIOSO_NAMES) {
+  const im = new Image();
+  im.src = 'img/chat-furioso-' + name + '.png';
+  chatFuriosoSprites[name] = im;
+}
+function chatFuriosoSprite(name) {
+  const im = chatFuriosoSprites[name];
+  return im && im.complete && im.naturalWidth ? im : null;
+}
 function chatSprite(name) {
   const im = chatSprites[name];
   return im && im.complete && im.naturalWidth ? im : null;
@@ -1184,7 +1202,31 @@ function drawChatSprite(f, floorY) {
     if (f.moveDir > 0) idx = 5 - idx; // recuando (pra direita), frames em reverso
     name = 'walk' + (idx + 1);
   }
-  const im = chatSprite(name) || idle;
+  // FURIOSO (Mini Dino): luta com os sprites de aura azul até o round
+  // acabar; na ativação, sequência de transformação (aura explodindo).
+  let furiosoIm = null;
+  if (!f.ko && state.npcFurioso && state.phase === 'fight' && !defeated && !roundLost && !matchCeleb && !tired) {
+    const ft = state.time - state.npcFuriosoAt;
+    let fname;
+    if (ft < 0.9) fname = 'transform' + (1 + Math.min(4, Math.floor(ft / 0.9 * 5)));
+    else if (f.specialT > 0) {
+      const prog = 1 - f.specialT / Math.max(0.01, f.specialDur);
+      fname = 'special' + (1 + Math.min(4, Math.floor(prog * 5)));
+    }
+    else if (f.punchT > 0) fname = name === 'punch2' ? 'punch2' : 'punch1';
+    else if (f.duck) fname = 'duck';
+    else if (f.block) fname = 'block';
+    else if (state.time < state.npcWindupUntil) fname = 'punch1';
+    else if (f.hurtT > 0.08) fname = 'hurt';
+    else if (f.moving > 0.15 && !celebrating) {
+      let idx = Math.floor(f.walkPhase / 1.1) % 4;
+      if (f.moveDir > 0) idx = 3 - idx; // recuando, frames em reverso
+      fname = 'walk' + (idx + 1);
+    }
+    else fname = Math.floor(state.time * 2.2) % 2 ? 'idle2' : 'idle'; // guarda com aura pulsando
+    furiosoIm = chatFuriosoSprite(fname); // sem sprite, volta o Chat normal
+  }
+  const im = furiosoIm || chatSprite(name) || idle;
   ctx.save();
   ctx.translate(f.x * W, floorY);
   ctx.fillStyle = 'rgba(0,0,0,0.35)'; // sombra (encolhe no pulo)
@@ -1193,13 +1235,8 @@ function drawChatSprite(f, floorY) {
   ctx.fill();
   ctx.scale(-1, 1); // espelhado: encara o Tahw à esquerda
   if (celebrating) ctx.rotate(Math.sin((state.time - state.koAt) * 6.2) * 0.045);
-  // aura do Chat furioso (Mini Dino)
-  if (!f.ko && state.npcFurioso && state.phase === 'fight') {
-    const pulse = 0.16 + Math.sin(state.time * 9) * 0.07;
-    ctx.fillStyle = 'rgba(255,61,0,' + pulse.toFixed(3) + ')';
-    ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.fill();
-  }
-  const isSpecial = name.indexOf('special') === 0 && im.width > 288; // canvas largo: energia tem espaço
+  // (aura do furioso vem no sprite azul; sem elipse vermelha por cima)
+  const isSpecial = (name.indexOf('special') === 0 || !!furiosoIm) && im.width > 288; // canvas largo: energia/aura tem espaço
   const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial ? 1.06 : 1);
   const destW = destH * im.width / 256;
   const drawY = bob - destH * 248 / 256;
@@ -1273,11 +1310,7 @@ function drawFighter(f, floorY, isPlayer) {
     ctx.beginPath(); ctx.ellipse(0, -14 * u, 8.4 * u, 15 * u, 0, 0, Math.PI * 2); ctx.fill();
   }
   // aura do Chat furioso (Mini Dino)
-  if (!isPlayer && state.npcFurioso && !f.ko) {
-    const pulse = 0.16 + Math.sin(state.time * 9) * 0.07;
-    ctx.fillStyle = 'rgba(255,61,0,' + pulse.toFixed(3) + ')';
-    ctx.beginPath(); ctx.ellipse(0, -14 * u, 8.6 * u, 15 * u, 0, 0, Math.PI * 2); ctx.fill();
-  }
+  // furioso sem sprite: só olho vermelho (aura azul vem no sprite)
   // pernas andando pra frente/trás: passinhos alternados; parado, bounce
   // de boxeador com pés alternando. walkPhase acelera com o movimento.
   const step = f.ko || roundDown ? 0 : celebrating ? Math.sin((state.time - state.koAt) * 12.4) : Math.sin(f.walkPhase);
