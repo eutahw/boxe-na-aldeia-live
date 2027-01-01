@@ -31,6 +31,10 @@
  * Especial com animação própria dos dois (soco de fogo do Tahw, soco de
  * energia azul do Chat): só dispara com a barrinha cheia, sequência
  * inteira prepara -> soco -> guarda, impacto no frame do golpe.
+ * Curtidas por pessoa: com 10+ curtidas na partida, entra na torcida atrás do Tahw (foto,
+ * nome e total dela); a cada 100 curtidas da MESMA pessoa ela aparece
+ * grandão na tela e o especial do Tahw sobe um pedaço grande. No fim da
+ * partida, ranking ❤️ Quem mais curtiu (top 5).
  * Capivara (30) cura grande E ativa o MODO SUPER do Tahw (aura vermelha
  * de fogo) até o fim do round, espelhando o furioso do Chat: transformação,
  * luta/comemoração/derrota com aura, mais dano e um pouco mais rápido. */
@@ -108,6 +112,8 @@ const state = {
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
   helpers: { tahw: {}, chat: {} }, // ranking da partida: quem mais ajudou cada lado
+  likers: {}, // curtidas por pessoa na partida: nome/foto + total de cada conta
+  likeCelebration: null, likeCelebrationQueue: [], // marco de 100x da mesma pessoa, um por vez
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
@@ -500,6 +506,7 @@ function startRound() {
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
   state.playerFace = null; state.playerFans = [];
+  for (const liker of Object.values(state.likers)) liker.roundMilestones = 0; // teto de marcos 100x por round
   state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
   pickNextArena(); // arena nova sorteada a cada round, sem repetir a anterior
   state.crowdWaveEnv = 0; state.crowdWaveUntil = 0; state.nextCrowdWaveAt = state.time + 6 + Math.random() * 7;
@@ -514,6 +521,7 @@ function startNextMatch() {
   audio();
   state.round = 1; state.player.wins = 0; state.npc.wins = 0;
   state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
+  state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = [];
   startRound();
 }
 $('next-match-btn').onclick = startNextMatch;
@@ -614,22 +622,37 @@ function topHelpers(side) {
 }
 // Lista de quem mais ajudou, na tela final de campeão (foto + nome).
 // Se ninguém mandou presente, não mostra nada.
+function topLikers() {
+  return Object.values(state.likers)
+    .sort((a, b) => b.total - a.total || b.lastLikeAt - a.lastLikeAt).slice(0, 5);
+}
 function renderHelpersRanking() {
   const box = $('helpers-ranking');
   if (!box) return;
-  const tahw = topHelpers('tahw'), chat = topHelpers('chat');
-  if (!state.matchOver || (!tahw.length && !chat.length)) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  const tahw = topHelpers('tahw'), chat = topHelpers('chat'), likers = topLikers();
+  if (!state.matchOver || (!tahw.length && !chat.length && !likers.length)) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  const avatarHtml = (h) => h.avatar
+    ? '<img class="helper-avatar" src="' + h.avatar.replace(/"/g, '') + '" alt="">'
+    : '<span class="helper-avatar">' + escapeHtml((h.from || '?').trim().charAt(0).toUpperCase() || '?') + '</span>';
   const col = (title, list, cls) => '<div class="helpers-col ' + cls + '"><h3>' + title + '</h3>' +
-    (list.length ? list.map((h, i) => {
-      const avatar = h.avatar
-        ? '<img class="helper-avatar" src="' + h.avatar.replace(/"/g, '') + '" alt="">'
-        : '<span class="helper-avatar">' + escapeHtml((h.from || '?').trim().charAt(0).toUpperCase() || '?') + '</span>';
-      return '<div class="helper-row"><span class="helper-pos">' + (i + 1) + 'º</span>' + avatar +
+    (list.length ? list.map((h, i) =>
+      '<div class="helper-row"><span class="helper-pos">' + (i + 1) + 'º</span>' + avatarHtml(h) +
         '<span class="helper-name">' + escapeHtml(h.from) + '</span>' +
-        '<span class="helper-coins">' + h.gifts + ' 🎁 · ' + h.coins + ' moedas</span></div>';
-    }).join('') : '<p class="helper-empty">ninguém ajudou 😅</p>') + '</div>';
-  box.innerHTML = '<h2>🏅 Quem mais ajudou e atrapalhou</h2><div class="helpers-cols">' +
-    col('💚 Quem mais ajudou o Tahw', tahw, 'tahw') + col('😈 Quem mais atrapalhou (ajudou o Chat)', chat, 'chat') + '</div>';
+        '<span class="helper-coins">' + h.gifts + ' 🎁 · ' + h.coins + ' moedas</span></div>'
+    ).join('') : '<p class="helper-empty">ninguém ajudou 😅</p>') + '</div>';
+  // ❤️ Quem mais curtiu: top 5 da partida, foto + nome + total de curtidas
+  const likesCol = likers.length
+    ? '<div class="helpers-col likes"><h3>❤️ Quem mais curtiu</h3>' +
+      likers.map((h, i) =>
+        '<div class="helper-row"><span class="helper-pos">' + (i + 1) + 'º</span>' + avatarHtml(h) +
+          '<span class="helper-name">' + escapeHtml(h.from) + '</span>' +
+          '<span class="helper-coins">' + h.total + ' ❤️</span></div>').join('') + '</div>'
+    : '';
+  box.innerHTML = '<h2>🏅 Quem mais ajudou e atrapalhou</h2>' +
+    ((tahw.length || chat.length)
+      ? '<div class="helpers-cols">' +
+        col('💚 Quem mais ajudou o Tahw', tahw, 'tahw') + col('😈 Quem mais atrapalhou (ajudou o Chat)', chat, 'chat') + '</div>'
+      : '') + likesCol;
   box.classList.remove('hidden');
 }
 function enqueueGift(ev) {
@@ -674,14 +697,61 @@ function processGiftQueue() {
 }
 function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
-function addLikes(count) {
-  state.likes += Math.max(0, count || 0);
-  while (state.likes >= 100) { // só por marco de 100 (anti-spam)
+const LIKE_FAN_MIN = 10; // só aparece na torcida com 10+ curtidas na partida (antes só conta); entrou, fica a partida inteira
+const LIKE_MILESTONE_CAP = 3; // teto de marcos 100x por pessoa por round (anti-spam)
+function addLikes(ev) {
+  const count = Math.max(0, Math.min(10000, Number((ev && ev.count) != null ? ev.count : ev) || 0));
+  if (!count) return;
+  state.likes += count;
+  while (state.likes >= 100) { // barrinha geral: só por marco de 100 (anti-spam)
     state.likes -= 100; state.likeTotal += 100;
     state.player.special = Math.min(100, state.player.special + 35);
     state.npc.special = Math.min(100, state.npc.special + 35);
     sfx.crowd(); updateSpecialBtn();
     showToast('❤️ 100 curtidas! Especial dos dois subiu!');
+  }
+  // Contador por pessoa durante a partida (nome/foto + total da conta).
+  if (!ev || typeof ev !== 'object' || state.phase === 'menu') return;
+  const from = String(ev.from || 'Visitante').slice(0, 40);
+  const key = String(ev.uniqueId || from).toLowerCase();
+  let liker = state.likers[key];
+  if (!liker) {
+    // teto de contas guardadas: sai quem curtiu há mais tempo (anti-spam)
+    const keys = Object.keys(state.likers);
+    if (keys.length >= 200) {
+      keys.sort((a, b) => state.likers[a].lastLikeAt - state.likers[b].lastLikeAt);
+      delete state.likers[keys[0]];
+    }
+    liker = state.likers[key] = { from, avatar: ev.avatar || null, total: 0, lastLikeAt: state.time, roundMilestones: 0 };
+  }
+  if (ev.avatar) liker.avatar = ev.avatar;
+  liker.from = from;
+  const before = liker.total;
+  liker.total += count;
+  liker.lastLikeAt = state.time;
+  // A cada 100 curtidas da MESMA pessoa (100, 200, 300...): aparece
+  // grandão na tela e o especial do Tahw sobe um pedaço grande (+35).
+  // Teto por pessoa por round e fila curta: curtida é gratuita e
+  // repetível, nada de travar o jogo nem empilhar comemoração.
+  let crossed = Math.floor(liker.total / 100) - Math.floor(before / 100);
+  let milestone = Math.floor(before / 100); // próximo marco é (milestone + 1) * 100
+  while (crossed > 0 && liker.roundMilestones < LIKE_MILESTONE_CAP) {
+    crossed--; milestone++; liker.roundMilestones++;
+    state.player.special = Math.min(100, state.player.special + 35);
+    updateSpecialBtn();
+    if (state.likeCelebrationQueue.length < 6) {
+      // total exibido = marco cruzado (100, 200...), não o total final do lote
+      state.likeCelebrationQueue.push({ from: liker.from, avatar: liker.avatar, total: milestone * 100 });
+    }
+    crowdExcite(0.45); crowdShout(0.7);
+  }
+}
+// Marco 100x: um grandão por vez na tela, fila anda sozinha.
+function processLikeCelebrations() {
+  if (state.paused) return;
+  if (state.likeCelebration && state.time >= state.likeCelebration.until) state.likeCelebration = null;
+  if (!state.likeCelebration && state.likeCelebrationQueue.length) {
+    state.likeCelebration = { ...state.likeCelebrationQueue.shift(), until: state.time + 2.6 };
   }
 }
 let toastUntil = 0, toastText = '';
@@ -698,7 +768,7 @@ function connectWs() {
       $('status-text').textContent = ev.state === 'online' ? 'AO VIVO' : ev.message;
       $('status').classList.toggle('online', ev.state === 'online');
     } else if (ev.type === 'gift') enqueueGift(ev);
-    else if (ev.type === 'like') addLikes(ev.count);
+    else if (ev.type === 'like') addLikes(ev); // evento inteiro: nome/foto pra contar por pessoa
   };
   ws.onclose = () => setTimeout(connectWs, 3000);
 }
@@ -722,7 +792,7 @@ $('sound-toggle').onclick = () => {
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); };
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; startRound(); };
 
 // ------------------------------------------------------------- pause
 function setPaused(v) {
@@ -826,7 +896,8 @@ for (const [key, g] of Object.entries(GIFTS)) {
   b.onclick = () => sendWs({ type: 'demo', gift: key, from: $('test-name').value || 'Teste' });
   testGrid.appendChild(b);
 }
-$('test-likes').onclick = () => sendWs({ type: 'demoLike', count: 100, from: $('test-name').value || 'Teste' });
+$('test-like-small').onclick = () => sendWs({ type: 'demoLike', count: 10, from: $('test-name').value || 'Teste' }); // curtida de teste com nome: entra na torcida
+$('test-likes').onclick = () => sendWs({ type: 'demoLike', count: 100, from: $('test-name').value || 'Teste' }); // 100x da mesma pessoa: marco grandão
 $('test-special').onclick = () => { state.player.special = 100; updateSpecialBtn(); };
 
 // ------------------------------------------------------------- desenho pixel art
@@ -1552,12 +1623,17 @@ function drawLegend() {
 const imgCache = {};
 function avatarImg(url) {
   if (!url) return null;
-  if (!imgCache[url]) { const im = new Image(); im.crossOrigin = 'anonymous'; im.src = url; imgCache[url] = im; }
+  if (!imgCache[url]) {
+    const cached = Object.keys(imgCache);
+    if (cached.length >= 200) delete imgCache[cached[0]]; // teto de fotinhas em memória
+    const im = new Image(); im.crossOrigin = 'anonymous'; im.src = url; imgCache[url] = im;
+  }
   const im = imgCache[url];
   return im.complete && im.naturalWidth ? im : null;
 }
-function drawAvatarCircle(cx, cy, r, person, ring) {
+function drawAvatarCircle(cx, cy, r, person, ring, alpha) {
   ctx.save();
+  if (alpha != null) ctx.globalAlpha = clamp(alpha, 0, 1);
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.closePath();
   ctx.fillStyle = '#4527a0'; ctx.fill(); ctx.clip();
   const im = avatarImg(person.avatar);
@@ -1569,8 +1645,11 @@ function drawAvatarCircle(cx, cy, r, person, ring) {
     ctx.textBaseline = 'alphabetic';
   }
   ctx.restore();
+  ctx.save();
+  if (alpha != null) ctx.globalAlpha = clamp(alpha, 0, 1);
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.lineWidth = Math.max(2, r * 0.14); ctx.strokeStyle = ring; ctx.stroke();
+  ctx.restore();
 }
 function drawFans(floorY, fighter, fans, isPlayer) {
   const s = fighterScale(), u = 6 * s;
@@ -1594,12 +1673,73 @@ function drawFace(floorY, fighter, face) {
   drawAvatarCircle(fighter.x * W + (isPlayer ? 5 * u : -5 * u),
     floorY - 21 * u + bob, 3.6 * u, face, '#ffd54f');
 }
+// Torcida de curtidas: fileira própria ATRÁS do Tahw (acima das fotinhas
+// de presente, sem misturar), foto circular pequena pulando com nomezinho
+// e total de curtidas da pessoa. Só entra com LIKE_FAN_MIN (10) curtidas
+// na partida — antes disso conta, mas não mostra. Entrou, fica a partida
+// inteira (do 1º ao último round, inclusive entre rounds), sem sumir por
+// parar de curtir; só sai quando a partida acaba/nova partida zera.
+// Mostra no máximo 6: maior total primeiro, desempate pela mais recente.
+function drawLikeFans(floorY) {
+  if (state.phase !== 'fight' && state.phase !== 'ko') return;
+  const active = Object.values(state.likers)
+    .filter(l => l.total >= LIKE_FAN_MIN)
+    .sort((a, b) => (b.total - a.total) || (b.lastLikeAt - a.lastLikeAt)).slice(0, 6);
+  if (!active.length) return;
+  const s = fighterScale(), u = 6 * s;
+  const baseX = state.player.x * W;
+  const r = Math.max(11, 1.9 * u);
+  active.forEach((liker, i) => {
+    const col = i % 3, row = Math.floor(i / 3); // 2 fileiras de 3, atrás do Tahw
+    const fx = clamp(baseX - (15.5 - col * 5.4) * u, r + 3, W - r - 3);
+    const fy = floorY - (27.5 - row * 6.4) * u + Math.sin(state.time * 5.5 + i * 1.7) * 0.55 * u; // pulando na torcida
+    drawAvatarCircle(fx, fy, r, liker, '#ec407a', 1);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = '800 ' + Math.round(clamp(W * 0.026, 10, 13)) + 'px Arial';
+    ctx.fillStyle = '#f8bbd0'; ctx.strokeStyle = '#000'; ctx.lineWidth = 3;
+    const label = (liker.from.length > 10 ? liker.from.slice(0, 9) + '…' : liker.from) + ' ❤️' + liker.total;
+    ctx.strokeText(label, fx, fy + r + 13);
+    ctx.fillText(label, fx, fy + r + 13);
+    ctx.restore();
+  });
+}
+// Marco de 100 curtidas da mesma pessoa: foto grandona no meio da tela.
+function drawLikeCelebration() {
+  const c = state.likeCelebration;
+  if (!c || state.time >= c.until) return;
+  const left = c.until - state.time;
+  const alpha = left < 0.4 ? left / 0.4 : 1;
+  const pop = 1 + Math.max(0, 0.35 - (2.6 - left)) * 0.9; // entra com um pulinho
+  const r = clamp(Math.min(W, H) * 0.085, 30, 52) * pop;
+  const cx = W / 2, cy = H * 0.36;
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.fillStyle = 'rgba(40,8,60,0.82)';
+  const bw = Math.min(W * 0.92, 460), bh = r * 2 + 64;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(cx - bw / 2, cy - r - 16, bw, bh, 22); else ctx.rect(cx - bw / 2, cy - r - 16, bw, bh);
+  ctx.fill();
+  ctx.strokeStyle = '#ec407a'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.restore();
+  drawAvatarCircle(cx, cy, r, c, '#ec407a', alpha);
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.textAlign = 'center';
+  ctx.font = '900 ' + Math.round(clamp(W * 0.045, 16, 26)) + 'px Arial';
+  ctx.fillStyle = '#f8bbd0'; ctx.strokeStyle = '#000'; ctx.lineWidth = 4;
+  const text = '❤️ ' + c.from + ' curtiu ' + c.total + 'x!';
+  ctx.strokeText(text, cx, cy + r + 34, bw - 24);
+  ctx.fillText(text, cx, cy + r + 34, bw - 24);
+  ctx.restore();
+}
 function draw() {
   ctx.save();
   px(-20, -20, W + 40, H + 40, '#1b0f3d');
   // pés no meio do ringue azul, acima dos botões arcade (112px embaixo)
   const floorY = Math.max(200, Math.min(H * 0.74, H - 150));
   drawArena(floorY);
+  drawLikeFans(floorY); // torcida de curtidas atrás do Tahw (fileira própria)
   drawFans(floorY, state.player, state.playerFans, true); // torcida do Tahw atrás dele
   drawFans(floorY, state.npc, state.npcFans, false); // torcida do Chat atrás dele
   drawFighter(state.player, floorY, true);
@@ -1607,6 +1747,7 @@ function draw() {
   drawFace(floorY, state.player, state.playerFace); // foto na cara de quem foi ajudado
   drawFace(floorY, state.npc, state.npcFace);
   drawConfetti(); // confete da comemoração por cima de tudo
+  drawLikeCelebration(); // marco 100x grandão na tela
   if (state.time < state.defendFxUntil) { // faísca + DEFENDEU!
     const fx = state.defendFxX * W + 46, fy = floorY - Math.min(W, H) * 0.42;
     ctx.font = '900 ' + Math.round(clamp(W * 0.04, 15, 24)) + 'px Arial';
@@ -1661,6 +1802,7 @@ function frame(now) {
     // ações agendadas (presentes esperam no pause porque time congela)
     state.script = state.script.filter(a => { if (state.time >= a.at) { a.fn(); return false; } return true; });
     processGiftQueue();
+    processLikeCelebrations();
     if (state.bannerActive && state.time >= state.bannerUntil) {
       state.bannerActive = false; $('banner').classList.add('hidden');
     }
