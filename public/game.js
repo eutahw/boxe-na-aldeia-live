@@ -53,7 +53,7 @@ function fighter(name, x, dir, glove, skin) {
   return { name, x, dir, glove, skin, hp: 100, special: 0, wins: 0,
     punchT: 0, punchKind: '', hurtT: 0, block: false, ko: false, koT: 0,
     cool: 0, bobSeed: Math.random() * 9, prevX: x, walkPhase: Math.random() * 9, moving: 0,
-    celebrateUntil: 0, tired: false }; // comemoração pulando / perdedor cansado no canto
+    celebrateUntil: 0, tired: false, moveDir: 0 }; // comemoração pulando / perdedor cansado no canto
 }
 const state = {
   phase: 'menu', // menu | fight | ko
@@ -761,7 +761,92 @@ function drawRing(floorY) {
   px(postR - 6, top - 14, 12, floorY - top + 14, '#0d47a1');
 }
 function fighterScale() { return Math.min(W / 340, H / 600); }
+
+// ------------------------------------------------------------- sprites do Tahw
+// Personagem que ele mandou (cocar azul/vermelho, luva/short vermelhos),
+// recortado das folhas de sprites com fundo branco removido. Todos os
+// frames têm 288x256, pés em y=248 e corpo alinhado à esquerda (x=24).
+const TAHW_SPRITE_NAMES = ['idle', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6',
+  'punch1', 'punch2', 'block', 'hurt'];
+const tahwSprites = {};
+for (const name of TAHW_SPRITE_NAMES) {
+  const im = new Image();
+  im.src = 'img/tahw-' + name + '.png';
+  tahwSprites[name] = im;
+}
+function tahwSprite(name) {
+  const im = tahwSprites[name];
+  return im && im.complete && im.naturalWidth ? im : null;
+}
+function drawTahwSprite(f, floorY) {
+  const idle = tahwSprite('idle');
+  if (!idle) return false; // sem sprite, cai pro lutador desenhado
+  const s = fighterScale(), u = 6 * s;
+  const celebrating = !f.ko && state.time < f.celebrateUntil;
+  const tired = !f.ko && f.tired && state.phase === 'ko';
+  const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
+  const bob = f.ko ? 0 : celebrating ? -jump * 26 * s
+    : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
+  // escolha do frame pela ação
+  let name = 'idle';
+  if (tired) name = 'hurt';
+  else if (f.punchT > 0) {
+    const ext = Math.sin((0.28 - f.punchT) / 0.28 * Math.PI);
+    name = ext > 0.5 || f.punchKind === 'special' ? 'punch2' : 'punch1';
+  }
+  else if (f.block) name = 'block';
+  else if (f.hurtT > 0.08) name = 'hurt';
+  else if (f.moving > 0.15 && !celebrating) {
+    let idx = Math.floor(f.walkPhase / 1.1) % 6;
+    if (f.moveDir < 0) idx = 5 - idx; // andando pra trás, frames em reverso
+    name = 'walk' + (idx + 1);
+  }
+  const im = tahwSprite(name) || idle;
+  ctx.save();
+  ctx.translate(f.x * W, floorY);
+  // sombra no chão (encolhe quando ele pula comemorando)
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(-1 * u, 0.4 * u, (7.5 - jump * 2.4) * u, 1.15 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (f.ko) { // caído pra trás
+    const fall = Math.min(1, f.koT * 2.2);
+    ctx.rotate(-f.dir * fall * Math.PI / 2 * 0.92);
+  } else if (celebrating) {
+    ctx.rotate(Math.sin((state.time - state.koAt) * 6.2) * 0.045);
+  }
+  // escudo da Bengala Doce / aura de rápido, ao redor do sprite
+  if (!f.ko && state.time < state.playerShieldUntil) {
+    const pulse = 0.20 + Math.sin(state.time * 8) * 0.06;
+    ctx.fillStyle = 'rgba(41,182,246,' + pulse.toFixed(3) + ')';
+    ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(129,212,250,0.9)'; ctx.lineWidth = Math.max(2, 0.5 * u);
+    ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.stroke();
+  } else if (!f.ko && state.time < state.playerFastUntil) {
+    const pulse = 0.13 + Math.sin(state.time * 10) * 0.05;
+    ctx.fillStyle = 'rgba(0,230,118,' + pulse.toFixed(3) + ')';
+    ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.2 * u, 15.8 * u, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 ? 1.06 : 1);
+  const destW = destH * 288 / 256;
+  const squash = tired ? 0.92 : 1;
+  const drawY = bob - destH * squash * 248 / 256;
+  ctx.imageSmoothingEnabled = false; // pixel art nítida
+  if (f.hurtT > 0 && !f.block && Math.floor(state.time * 18) % 2 === 0) {
+    ctx.filter = 'brightness(2.2) saturate(0.2)'; // piscada de dano
+  }
+  ctx.drawImage(im, -11 * u, drawY, destW, destH * squash);
+  ctx.filter = 'none';
+  if (f.punchKind === 'special' && f.punchT > 0) { // rastro dourado do especial
+    px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
+    px(18.6 * u, -22.5 * u + bob, 2.2 * u, 6.4 * u, 'rgba(255,213,79,0.9)');
+  }
+  ctx.restore();
+  return true;
+}
+
 function drawFighter(f, floorY, isPlayer) {
+  if (isPlayer && drawTahwSprite(f, floorY)) return; // personagem dele; Chat segue desenhado
   const s = fighterScale(); // escala pixel
   const x = f.x * W;
   // campeão/vencedor pulando alegre; perdedor cansado encolhido no canto
@@ -982,7 +1067,7 @@ function drawFans(floorY, fighter, fans, isPlayer) {
     const col = i % 4, row = Math.floor(i / 4);
     // atrás do lutador: Tahw pra esquerda, Chat pra direita, sem sair da tela
     const fx = isPlayer
-      ? Math.max(baseX - (7.5 + col * 4.6) * u, (4 - col) * 4.4 * u)
+      ? Math.max(baseX - (13 + col * 4.6) * u, (4 - col) * 4.4 * u)
       : Math.min(baseX + (7.5 + col * 4.6) * u, W - (4 - col) * 4.4 * u);
     const fanJump = state.time < fighter.celebrateUntil ? Math.abs(Math.sin((state.time - state.koAt) * 6.2 + i * 0.7)) * 3.4 * u : 0;
     const fy = floorY - (17 - row * 5.2) * u - fanJump + Math.sin(state.time * 5 + i * 1.6) * 0.7 * u; // fotinhas pulam junto com o campeão
@@ -993,7 +1078,9 @@ function drawFace(floorY, fighter, face) {
   if (!face || state.time >= face.until || fighter.ko || state.time < fighter.celebrateUntil) return; // não cobre o sorrisão do campeão
   const s = fighterScale(), u = 6 * s;
   const bob = Math.sin(state.time * 5 + fighter.bobSeed) * 3 * s;
-  drawAvatarCircle(fighter.x * W, floorY - 22.2 * u + bob, 3.6 * u, face, '#ffd54f');
+  const isPlayer = fighter === state.player; // cabeça do sprite fica um pouco à frente/acima
+  drawAvatarCircle(fighter.x * W + (isPlayer ? 5 * u : 0),
+    floorY - (isPlayer ? 21 : 22.2) * u + bob, 3.6 * u, face, '#ffd54f');
 }
 function draw() {
   ctx.save();
@@ -1093,7 +1180,8 @@ function frame(now) {
   if (!state.paused) {
     // pernas: passinhos conforme anda; parado, bounce de boxeador
     for (const f of [state.player, state.npc]) {
-      const dx = Math.abs(f.x - f.prevX); f.prevX = f.x;
+      const rawDx = f.x - f.prevX, dx = Math.abs(rawDx); f.prevX = f.x;
+      if (dx > 0.0004) f.moveDir = rawDx > 0 ? 1 : -1; // andar pra frente/trás nos sprites
       f.moving = dx > 0.0004 ? Math.min(1, dx / Math.max(dt, 0.001) * 4) : Math.max(0, f.moving - dt * 4);
       if (!f.ko) f.walkPhase += dt * (6 + f.moving * 13);
     }
