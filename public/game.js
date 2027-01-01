@@ -9,7 +9,8 @@
  * Partida melhor de 5 rounds (60s por round); Mini Dino deixa o Chat
  * FURIOSO até o fim do round. Foto de quem manda presente aparece na
  * cara de quem foi ajudado e depois atrás dele até o round acabar.
- * No fim da partida, ranking de quem mais ajudou cada lado (foto/nome).
+ * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
+ * e a próxima luta só começa quando o Tahw apertar o botão.
  * Torcida ambiente sobe com os golpes. Arena azul de fundo (img/arena.jpg,
  * recortada sem o HUD da imagem) com luzinhas da torcida piscando devagar. */
 const $ = (id) => document.getElementById(id);
@@ -69,7 +70,7 @@ const state = {
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
   helpers: { tahw: {}, chat: {} }, // ranking da partida: quem mais ajudou cada lado
-  roundEndsAt: 0, matchOver: false, endReason: '', crowdHeat: 0, confetti: [],
+  roundEndsAt: 0, matchOver: false, endReason: '', crowdHeat: 0, confetti: [], nextCelebFx: 0,
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, sound: localStorage.getItem('boxe-sound') !== '0'
@@ -335,11 +336,11 @@ function endRound(winner, reason) {
   for (const f of [state.player, state.npc]) { f.celebrateUntil = 0; f.tired = false; f.block = false; f.punchT = 0; }
   if (state.matchOver) {
     if (champF) {
-      champF.celebrateUntil = state.time + 10;
+      champF.celebrateUntil = Infinity; // comemora até apertar PRÓXIMA LUTA
       const loserF = champF === state.player ? state.npc : state.player;
       if (!loserF.ko) loserF.tired = true;
     } else { // empate: os dois pulam de boa
-      state.player.celebrateUntil = state.npc.celebrateUntil = state.time + 10;
+      state.player.celebrateUntil = state.npc.celebrateUntil = Infinity;
     }
     spawnConfetti(170);
     crowdExcite(1);
@@ -356,7 +357,7 @@ function endRound(winner, reason) {
       : state.npc.wins > state.player.wins ? '💥 CHAT CAMPEÃO DA LUTA!' : '🤝 LUTA EMPATADA!';
     $('ko-title').textContent = champ;
     $('ko-sub').textContent = 'Fim da partida (melhor de ' + MAX_ROUNDS + ') • Placar final: ' + score;
-    $('ko-next').textContent = 'Nova partida já já...';
+    $('ko-next').textContent = 'A próxima luta só começa quando você apertar:';
   } else {
     $('ko-title').textContent = !winner ? '🤝 ROUND EMPATADO!'
       : winner === state.player ? '🏆 TAHW VENCEU O ROUND!' : '💥 CHAT VENCEU O ROUND!';
@@ -364,7 +365,8 @@ function endRound(winner, reason) {
       ' no round ' + state.round + '/' + MAX_ROUNDS + ' • Placar: ' + score;
     $('ko-next').textContent = 'Próximo round já já...';
   }
-  renderHelpersRanking(); // ranking de quem mais ajudou (só no fim da partida)
+  $('next-match-btn').classList.toggle('hidden', !state.matchOver); // botão só no fim da partida
+  renderHelpersRanking(); // ranking de quem mais ajudou/atrapalhou (só no fim da partida)
   setTimeout(() => { if (state.phase === 'ko' && !state.paused) $('ko-screen').classList.remove('hidden'); }, state.matchOver ? 4200 : 900); // campeão pula antes do cartão
 }
 function startRound() {
@@ -380,8 +382,19 @@ function startRound() {
   state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
   state.crowdWaveEnv = 0; state.crowdWaveUntil = 0; state.nextCrowdWaveAt = state.time + 6 + Math.random() * 7;
   $('ko-screen').classList.add('hidden');
+  $('next-match-btn').classList.add('hidden');
   sfx.bell(); updateSpecialBtn();
 }
+// Próxima luta SÓ quando o Tahw apertar (botão, X do controle ou Enter/espaço).
+function startNextMatch() {
+  if (state.phase !== 'ko' || !state.matchOver || state.paused) return;
+  if ($('ko-screen').classList.contains('hidden')) return; // só depois da tela de campeão + ranking
+  audio();
+  state.round = 1; state.player.wins = 0; state.npc.wins = 0;
+  state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
+  startRound();
+}
+$('next-match-btn').onclick = startNextMatch;
 function updateSpecialBtn() {
   const full = state.player.special >= 100;
   const c = $('btn-c');
@@ -476,8 +489,8 @@ function renderHelpersRanking() {
         '<span class="helper-name">' + escapeHtml(h.from) + '</span>' +
         '<span class="helper-coins">' + h.gifts + ' 🎁 · ' + h.coins + ' moedas</span></div>';
     }).join('') : '<p class="helper-empty">ninguém ajudou 😅</p>') + '</div>';
-  box.innerHTML = '<h2>🏅 Quem mais ajudou</h2><div class="helpers-cols">' +
-    col('💚 Ajudou o Tahw', tahw, 'tahw') + col('😈 Ajudou o Chat', chat, 'chat') + '</div>';
+  box.innerHTML = '<h2>🏅 Quem mais ajudou e atrapalhou</h2><div class="helpers-cols">' +
+    col('💚 Quem mais ajudou o Tahw', tahw, 'tahw') + col('😈 Quem mais atrapalhou (ajudou o Chat)', chat, 'chat') + '</div>';
   box.classList.remove('hidden');
 }
 function enqueueGift(ev) {
@@ -615,6 +628,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() === 'k') playerPunch('strong');
   if (e.key.toLowerCase() === 'l') { cDownAt = performance.now(); cBlockTimer = setTimeout(() => { input.block = true; }, 200); if (state.player.special < 100) input.block = true; }
   if (e.key.toLowerCase() === 'p' || e.key === 'Escape') setPaused(!state.paused);
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startNextMatch(); }
 });
 window.addEventListener('keyup', (e) => {
   keys[e.key.toLowerCase()] = false;
@@ -632,7 +646,7 @@ function pollGamepad() {
   const pressed = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
   const edge = (name, now, fn) => { if (now && !padPrev[name]) fn(); padPrev[name] = now; };
   edge('square', pressed(2), toggleTestPanel);            // quadrado rosa: painel teste
-  edge('x', pressed(0), () => playerPunch('fast'));       // X azul: soco rápido
+  edge('x', pressed(0), () => { if (state.phase === 'ko' && state.matchOver) startNextMatch(); else playerPunch('fast'); }); // X azul: soco rápido / próxima luta
   edge('circle', pressed(1), () => playerPunch('strong')); // círculo vermelho: soco forte
   // triângulo: segurar defende sempre; toque rápido com barra cheia = especial
   if (pressed(3) && !padPrev.triangle) padPrev.triangleAt = performance.now();
@@ -767,7 +781,9 @@ function fighterScale() { return Math.min(W / 340, H / 600); }
 // recortado das folhas de sprites com fundo branco removido. Todos os
 // frames têm 288x256, pés em y=248 e corpo alinhado à esquerda (x=24).
 const TAHW_SPRITE_NAMES = ['idle', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6',
-  'punch1', 'punch2', 'block', 'hurt'];
+  'punch1', 'punch2', 'block', 'hurt',
+  'celeb1', 'celeb2', 'celeb3', 'celeb4', 'celeb5', // comemoração pulando alegre
+  'lose1', 'lose2', 'lose3', 'lose4', 'lose5', 'lose6']; // derrota: cansado -> caído -> sentado triste
 const tahwSprites = {};
 for (const name of TAHW_SPRITE_NAMES) {
   const im = new Image();
@@ -782,14 +798,27 @@ function drawTahwSprite(f, floorY) {
   const idle = tahwSprite('idle');
   if (!idle) return false; // sem sprite, cai pro lutador desenhado
   const s = fighterScale(), u = 6 * s;
-  const celebrating = !f.ko && state.time < f.celebrateUntil;
+  const celebrating = state.time < f.celebrateUntil;
   const tired = !f.ko && f.tired && state.phase === 'ko';
+  // derrota na partida: sequência cansado -> joelhos -> caído -> sentado triste
+  const defeated = state.phase === 'ko' && state.matchOver && state.npc.wins > state.player.wins;
+  const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
   const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
-  const bob = f.ko ? 0 : celebrating ? -jump * 26 * s
+  const bob = defeated ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
+    : celebrating ? -jump * 26 * s
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
   // escolha do frame pela ação
   let name = 'idle';
-  if (tired) name = 'hurt';
+  if (defeated) {
+    const t = state.time - state.koAt;
+    name = t < 0.9 ? 'lose1' : t < 1.8 ? 'lose2' : t < 2.8 ? 'lose3'
+      : t < 4.0 ? 'lose4' : t < 5.5 ? 'lose5' : 'lose6'; // segura sentado triste
+  }
+  else if (matchCeleb) { // 5 frames de comemoração em vai-e-vem
+    const seq = [1, 2, 3, 4, 5, 4, 3, 2];
+    name = 'celeb' + seq[Math.floor((state.time - state.koAt) * 5) % seq.length];
+  }
+  else if (tired) name = 'hurt';
   else if (f.punchT > 0) {
     const ext = Math.sin((0.28 - f.punchT) / 0.28 * Math.PI);
     name = ext > 0.5 || f.punchKind === 'special' ? 'punch2' : 'punch1';
@@ -809,7 +838,7 @@ function drawTahwSprite(f, floorY) {
   ctx.beginPath();
   ctx.ellipse(-1 * u, 0.4 * u, (7.5 - jump * 2.4) * u, 1.15 * u, 0, 0, Math.PI * 2);
   ctx.fill();
-  if (f.ko) { // caído pra trás
+  if (f.ko && !defeated) { // caído pra trás (na derrota da partida, frames lose cuidam)
     const fall = Math.min(1, f.koT * 2.2);
     ctx.rotate(-f.dir * fall * Math.PI / 2 * 0.92);
   } else if (celebrating) {
@@ -829,7 +858,7 @@ function drawTahwSprite(f, floorY) {
   }
   const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 ? 1.06 : 1);
   const destW = destH * 288 / 256;
-  const squash = tired ? 0.92 : 1;
+  const squash = tired && !defeated ? 0.92 : 1;
   const drawY = bob - destH * squash * 248 / 256;
   ctx.imageSmoothingEnabled = false; // pixel art nítida
   if (f.hurtT > 0 && !f.block && Math.floor(state.time * 18) % 2 === 0) {
@@ -1167,10 +1196,14 @@ function frame(now) {
           : f.tired ? (f === p ? 0.16 : 0.84) : f.x; // caído fica onde caiu
         f.x += (target - f.x) * Math.min(1, dt * 2.4);
       }
-      if (state.time - state.koAt > (state.matchOver ? 10 : 4)) { // campeão comemora + ranking antes da nova partida
-        if (state.matchOver) { // nova partida automática, placar zera
-          state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
-        } else state.round++;
+      if (state.matchOver) {
+        // espera o botão PRÓXIMA LUTA; enquanto isso, confete/torcida em ondas
+        if (state.time >= state.nextCelebFx) {
+          state.nextCelebFx = state.time + 4;
+          spawnConfetti(40); crowdExcite(0.7); crowdShout(0.8);
+        }
+      } else if (state.time - state.koAt > 4) { // entre rounds continua automático
+        state.round++;
         startRound();
       }
     }
