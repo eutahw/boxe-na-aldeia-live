@@ -5,7 +5,11 @@
  * (15%), sem tontura nem empurrão. Nada de dano garantido.
  * A cada 100 curtidas o especial dos DOIS sobe.
  * Especial do Tahw cheio: botão C vira ESPECIAL (apertar dispara).
- * Especial do NPC dispara sozinho quando enche. */
+ * Especial do NPC dispara sozinho quando enche.
+ * Partida melhor de 5 rounds (60s por round); presente de 10+ moedas
+ * deixa o NPC FURIOSO até o fim do round. Foto de quem manda presente
+ * aparece na cara do NPC e depois atrás dele até o round acabar.
+ * Torcida ambiente sobe com os golpes. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
@@ -41,13 +45,15 @@ const GIFTS = {
   other:        { emoji: '🎁', label: 'Presente', desc: 'soco pelas moedas — defenda!' }
 };
 const LEGEND = Object.values(GIFTS).slice(0, 12).map(g => g.emoji + ' ' + g.label + ': ' + g.desc)
-  .concat(['❤️ 100 curtidas: especial dos dois sobe!']);
+  .concat(['❤️ 100 curtidas: especial dos dois sobe!',
+    '🔥 Presente de 10+ moedas: NPC FURIOSO no round!',
+    '🥊 Melhor de 5 rounds — vença 3!']);
 
 // ------------------------------------------------------------- estado
 function fighter(name, x, dir, glove, skin) {
   return { name, x, dir, glove, skin, hp: 100, special: 0, wins: 0,
     punchT: 0, punchKind: '', hurtT: 0, block: false, ko: false, koT: 0,
-    cool: 0, bobSeed: Math.random() * 9 };
+    cool: 0, bobSeed: Math.random() * 9, prevX: x, walkPhase: Math.random() * 9, moving: 0 };
 }
 const state = {
   phase: 'menu', // menu | fight | ko
@@ -59,17 +65,64 @@ const state = {
   script: [], // ações agendadas do NPC {at, fn}
   npcFastUntil: 0, npcInfiniteUntil: 0, dizzyUntil: 0, shakeUntil: 0,
   npcWindupUntil: 0, // NPC preparando soco de presente (telegrafia)
+  npcFurioso: false, // presente de 10+ moedas: NPC mais forte até o fim do round
+  npcFace: null, npcFans: [], // foto na cara do NPC + fotinhas atrás dele
+  roundEndsAt: 0, matchOver: false, endReason: '', crowdHeat: 0,
   defendFxUntil: 0, defendFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, sound: localStorage.getItem('boxe-sound') !== '0'
 };
 const input = { left: false, right: false, block: false };
 const RANGE = 0.30; // distância máxima do soco (fração da largura)
+const MAX_ROUNDS = 5, ROUND_TIME = 60; // melhor de 5, 60s por round
 const dist = () => Math.abs(state.npc.x - state.player.x);
 const difficulty = () => 1 + state.player.wins * 0.18; // sobe a cada round que Tahw vence
 
 // ------------------------------------------------------------- som
-let AC = null;
-function audio() { if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } if (AC && AC.state === 'suspended') AC.resume(); return AC; }
+let AC = null, crowdGain = null;
+function audio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (AC && AC.state === 'suspended') AC.resume();
+  if (AC && !crowdGain) startCrowd();
+  return AC;
+}
+// Torcida de estádio em loop: ruído filtrado (murmúrio de multidão) com
+// volume seguindo state.crowdHeat, que sobe a cada golpe e decai sozinho.
+function startCrowd() {
+  const ac = AC; if (!ac) return;
+  const len = ac.sampleRate * 3;
+  const buf = ac.createBuffer(1, len, ac.sampleRate);
+  const ch = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { // ruído marrom suave = murmúrio
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02;
+    ch[i] = last * 3.2;
+  }
+  const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 500; f.Q.value = 0.6;
+  crowdGain = ac.createGain(); crowdGain.gain.value = 0;
+  src.connect(f).connect(crowdGain).connect(ac.destination); src.start();
+  const lfo = ac.createOscillator(), lfoG = ac.createGain(); // ondulação da torcida
+  lfo.frequency.value = 0.13; lfoG.gain.value = 140;
+  lfo.connect(lfoG).connect(f.frequency); lfo.start();
+}
+function updateCrowd() {
+  if (!crowdGain || !AC) return;
+  const target = state.sound ? 0.015 + state.crowdHeat * 0.16 : 0;
+  crowdGain.gain.setTargetAtTime(target, AC.currentTime, 0.25);
+}
+// Grito da torcida: rajada de ruído agudo + assobios, força conforme o golpe.
+function crowdShout(intensity) {
+  if (!state.sound) return; const ac = audio(); if (!ac) return;
+  noise(0.7 + intensity * 0.5, 0.10 + intensity * 0.16, 1600);
+  const whistles = 1 + Math.round(intensity * 3);
+  for (let i = 0; i < whistles; i++) {
+    setTimeout(() => tone(1400 + Math.random() * 900, 0.22, 'sine', 0.03 + intensity * 0.03, 2200), i * 90);
+  }
+}
+function crowdExcite(amount) {
+  state.crowdHeat = clamp(state.crowdHeat + amount, 0, 1);
+}
 function tone(f, d, type, vol, slide) {
   if (!state.sound) return; const ac = audio(); if (!ac) return;
   const o = ac.createOscillator(), g = ac.createGain();
@@ -94,7 +147,7 @@ const sfx = {
   whiff: () => noise(0.09, 0.06, 2400),
   block: () => { tone(300, 0.08, 'square', 0.08, 180); noise(0.06, 0.1, 1200); },
   bell: () => { tone(1180, 0.7, 'sine', 0.16); setTimeout(() => tone(1180, 0.7, 'sine', 0.16), 260); },
-  crowd: () => noise(1.4, 0.14, 600),
+  crowd: () => { crowdExcite(0.7); crowdShout(1); },
   special: () => { tone(220, 0.45, 'sawtooth', 0.14, 880); noise(0.4, 0.16, 500); },
   heal: () => tone(660, 0.25, 'sine', 0.1, 990)
 };
@@ -115,6 +168,9 @@ function hit(attacker, defender, dmg, kind) {
       state.defendFxUntil = state.time + 0.7; state.defendFxX = defender.x;
     }
   } else sfx.punch();
+  // quanto mais golpes, mais a torcida grita (forte/especial grita mais)
+  crowdExcite(kind === 'special' ? 0.55 : kind === 'strong' ? 0.34 : 0.16);
+  if (!blocked && (kind === 'strong' || kind === 'special')) crowdShout(kind === 'special' ? 1 : 0.55);
   defender.hp = Math.max(0, defender.hp - final);
   defender.hurtT = blocked ? 0.12 : 0.3;
   if (!blocked) defender.x = clamp(defender.x + attacker.dir * 0.012, 0.12, 0.88);
@@ -146,7 +202,7 @@ function playerPunch(kind) {
 function npcPunch(kind, gift) {
   const n = state.npc;
   if (state.phase !== 'fight' || n.ko) return;
-  const d = difficulty();
+  const d = difficulty() * (state.npcFurioso ? 1.35 : 1); // furioso bate mais forte
   if (gift && dist() > RANGE * 0.85) n.x = clamp(state.player.x + RANGE * 0.85, 0.12, 0.88);
   if (kind === 'fast') hit(n, state.player, Math.round((gift ? 5 : 3.5) * d), 'fast');
   else if (kind === 'strong') hit(n, state.player, Math.round((gift ? 13 : 9) * d), 'strong');
@@ -163,12 +219,31 @@ function giftPunch(delay, kind) {
   schedule(delay, () => npcPunch(kind, true));
 }
 function knockOut(winner, loser) {
-  loser.ko = true; loser.koT = 0; winner.wins++;
-  state.phase = 'ko'; state.koAt = state.time;
+  loser.ko = true; loser.koT = 0;
+  endRound(winner, 'nocaute');
+}
+// Fim do round: nocaute ou tempo (vence quem tem mais vida; empate não pontua).
+// Partida melhor de 5: quem vencer 3 leva; depois do 5º, vale o placar.
+function endRound(winner, reason) {
+  if (state.phase !== 'fight') return;
+  if (winner) winner.wins++;
+  state.phase = 'ko'; state.koAt = state.time; state.endReason = reason;
+  state.matchOver = state.player.wins >= 3 || state.npc.wins >= 3 || state.round >= MAX_ROUNDS;
   sfx.bell(); sfx.crowd();
-  $('ko-title').textContent = winner === state.player ? '🏆 TAHW VENCEU!' : '💥 NPC VENCEU!';
-  $('ko-sub').textContent = 'Nocaute no round ' + state.round + ' • Placar: TAHW ' +
-    state.player.wins + ' x ' + state.npc.wins + ' NPC';
+  const score = 'TAHW ' + state.player.wins + ' x ' + state.npc.wins + ' NPC';
+  if (state.matchOver) {
+    const champ = state.player.wins > state.npc.wins ? '🏆 TAHW CAMPEÃO DA LUTA!'
+      : state.npc.wins > state.player.wins ? '💥 NPC CAMPEÃO DA LUTA!' : '🤝 LUTA EMPATADA!';
+    $('ko-title').textContent = champ;
+    $('ko-sub').textContent = 'Fim da partida (melhor de ' + MAX_ROUNDS + ') • Placar final: ' + score;
+    $('ko-next').textContent = 'Nova partida já já...';
+  } else {
+    $('ko-title').textContent = !winner ? '🤝 ROUND EMPATADO!'
+      : winner === state.player ? '🏆 TAHW VENCEU O ROUND!' : '💥 NPC VENCEU O ROUND!';
+    $('ko-sub').textContent = (reason === 'nocaute' ? 'Nocaute' : 'Fim do tempo — mais vida vence') +
+      ' no round ' + state.round + '/' + MAX_ROUNDS + ' • Placar: ' + score;
+    $('ko-next').textContent = 'Próximo round já já...';
+  }
   setTimeout(() => { if (state.phase === 'ko' && !state.paused) $('ko-screen').classList.remove('hidden'); }, 900);
 }
 function startRound() {
@@ -178,6 +253,8 @@ function startRound() {
   state.npc.special = Math.min(state.npc.special, 60);
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
   state.npcWindupUntil = 0; state.defendFxUntil = 0; state.dizzyUntil = 0;
+  state.npcFurioso = false; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
+  state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
   $('ko-screen').classList.add('hidden');
   sfx.bell(); updateSpecialBtn();
 }
@@ -193,7 +270,7 @@ function aiTick(dt) {
   const n = state.npc, p = state.player;
   if (n.ko || p.ko) return;
   const fast = state.time < state.npcFastUntil;
-  const speed = (0.10 + state.player.wins * 0.012) * (fast ? 1.8 : 1);
+  const speed = (0.10 + state.player.wins * 0.012) * (fast ? 1.8 : 1) * (state.npcFurioso ? 1.25 : 1);
   // defesa reativa quando Tahw soca de perto
   n.block = p.punchT > 0.12 && dist() <= RANGE && Math.random() < 0.45 + state.player.wins * 0.04;
   const winding = state.time < state.npcWindupUntil;
@@ -202,7 +279,7 @@ function aiTick(dt) {
   else if (Math.random() < dt * 0.25) n.x += speed * dt * 2; // recua às vezes
   n.x = clamp(n.x, p.x + 0.14, 0.88);
   if (state.time >= state.aiNext && dist() <= RANGE) {
-    const interval = Math.max(0.55, (1.25 - state.player.wins * 0.09)) * (fast ? 0.5 : 1);
+    const interval = Math.max(0.55, (1.25 - state.player.wins * 0.09)) * (fast ? 0.5 : 1) * (state.npcFurioso ? 0.8 : 1);
     state.aiNext = state.time + interval * (0.7 + Math.random() * 0.7);
     npcPunch(Math.random() < 0.3 ? 'strong' : 'fast');
   }
@@ -248,7 +325,7 @@ function applyGift(key, diamonds) {
       state.npcWindupUntil = Math.max(state.npcWindupUntil, state.time + 0.8);
       schedule(0.8, () => {
         if (dist() > RANGE * 0.85) n.x = clamp(state.player.x + RANGE * 0.85, 0.12, 0.88);
-        hit(n, state.player, dmg, 'strong'); // defendível igual aos outros
+        hit(n, state.player, Math.round(dmg * (state.npcFurioso ? 1.35 : 1)), 'strong'); // defendível
       });
     }
   }
@@ -271,6 +348,19 @@ function processGiftQueue() {
     g.emoji + ' ' + escapeHtml(ev.giftName || g.label) + (count > 1 ? ' x' + count : '') +
     '<br><small>😈 ' + g.desc + '</small></div>';
   banner.classList.remove('hidden');
+  // foto de quem mandou NA CARA do NPC por alguns segundos; depois a
+  // fotinha fica atrás dele (torcida do NPC) até o fim do round.
+  state.npcFace = { avatar: ev.avatar || null, from: ev.from || 'Visitante', until: state.time + 3 };
+  if (!state.npcFans.some(f => f.from === state.npcFace.from)) {
+    state.npcFans.push({ avatar: ev.avatar || null, from: state.npcFace.from });
+    if (state.npcFans.length > 8) state.npcFans.shift(); // teto: 8 mais recentes
+  }
+  // presente de 10+ moedas: NPC FURIOSO até o fim do round (sem empilhar)
+  if ((ev.diamonds || 0) >= 10 && !state.npcFurioso) {
+    state.npcFurioso = true;
+    showToast('🔥 NPC FURIOSO! Presente de 10+ moedas!');
+    crowdExcite(0.5); crowdShout(0.8);
+  }
   for (let i = 0; i < count; i++) {
     const key = ev.giftKey, dia = ev.diamonds;
     if (i === 0) applyGift(key, dia);
@@ -323,10 +413,12 @@ $('sound-toggle').onclick = () => {
   state.sound = !state.sound;
   localStorage.setItem('boxe-sound', state.sound ? '1' : '0');
   $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
+  if (state.sound) audio();
+  updateCrowd();
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; startRound(); };
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; startRound(); };
 
 // ------------------------------------------------------------- pause
 function setPaused(v) {
@@ -469,9 +561,23 @@ function drawFighter(f, floorY, isPlayer) {
   }
   ctx.scale(f.dir, 1);
   const u = 6 * s; // unidade pixel
-  // pernas/shorts
-  px(-3.4 * u, -7 * u + bob * 0.3, 2.6 * u, 7 * u, skin);
-  px(1.2 * u, -7 * u + bob * 0.3, 2.6 * u, 7 * u, skin);
+  // aura do NPC furioso (presente de 10+ moedas)
+  if (!isPlayer && state.npcFurioso && !f.ko) {
+    const pulse = 0.16 + Math.sin(state.time * 9) * 0.07;
+    ctx.fillStyle = 'rgba(255,61,0,' + pulse.toFixed(3) + ')';
+    ctx.beginPath(); ctx.ellipse(0, -14 * u, 8.6 * u, 15 * u, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // pernas andando pra frente/trás: passinhos alternados; parado, bounce
+  // de boxeador com pés alternando. walkPhase acelera com o movimento.
+  const step = f.ko ? 0 : Math.sin(f.walkPhase);
+  const step2 = f.ko ? 0 : Math.sin(f.walkPhase + Math.PI);
+  const legSwing = 1.7 * u, lift = 1.1 * u;
+  // perna de trás
+  px(-3.2 * u + step2 * legSwing, -7.4 * u, 2.5 * u, 6.6 * u - Math.max(0, step2) * lift, skin);
+  px(-3.7 * u + step2 * legSwing * 1.25, -1.1 * u - Math.max(0, step2) * lift, 3.6 * u, 1.1 * u, '#212121'); // pé/tênis
+  // perna da frente
+  px(1.1 * u + step * legSwing, -7.4 * u, 2.5 * u, 6.6 * u - Math.max(0, step) * lift, skin);
+  px(0.6 * u + step * legSwing * 1.25, -1.1 * u - Math.max(0, step) * lift, 3.6 * u, 1.1 * u, '#212121');
   px(-4 * u, -10.5 * u + bob * 0.4, 8.4 * u, 4.2 * u, isPlayer ? '#c62828' : '#1565c0');
   px(-4 * u, -10.5 * u + bob * 0.4, 8.4 * u, 1 * u, '#ffd54f');
   // tronco musculoso
@@ -482,7 +588,7 @@ function drawFighter(f, floorY, isPlayer) {
   // cabeça
   const headY = -25.5 * u + bob;
   px(-3.2 * u, headY, 6.8 * u, 6.6 * u, skin);
-  px(1.8 * u, headY + 2.2 * u, 1.1 * u, 1.1 * u, '#141414'); // olho
+  px(1.8 * u, headY + 2.2 * u, 1.1 * u, 1.1 * u, (!isPlayer && state.npcFurioso) ? '#ff1744' : '#141414'); // olho (vermelho se furioso)
   px(1.6 * u, headY + 4.6 * u, 2.2 * u, 0.8 * u, '#5d2b12'); // boca
   if (dizzy) { px(1.4 * u, headY + 1.8 * u, 2 * u, 0.6 * u, '#141414'); }
   if (isPlayer) {
@@ -513,7 +619,8 @@ function drawFighter(f, floorY, isPlayer) {
   const windup = !isPlayer && state.time < state.npcWindupUntil && !punching;
   const gx = 3.4 * u + reach - (windup ? 2.2 * u : 0), gy = gloveY - (f.block ? 2.8 * u : 0) - (windup ? 1.6 * u : 0) + (punching ? 0 : Math.sin(state.time * 5 + f.bobSeed) * 0.7 * u);
   px(2.8 * u, gy + 1.2 * u, Math.max(2.4 * u, reach + 1.2 * u), 2.4 * u, skin);
-  px(gx, gy, 4.8 * u, 4.8 * u, windup && Math.floor(state.time * 10) % 2 === 0 ? '#ffd54f' : f.glove);
+  px(gx, gy, 4.8 * u, 4.8 * u, windup && Math.floor(state.time * 10) % 2 === 0 ? '#ffd54f'
+    : (!isPlayer && state.npcFurioso && Math.floor(state.time * 8) % 2 === 0) ? '#ff7043' : f.glove);
   px(gx + 0.8 * u, gy + 0.7 * u, 1.6 * u, 1.2 * u, 'rgba(255,255,255,0.55)');
   if (f.punchKind === 'special' && punching) { // rastro do especial
     px(gx - 7 * u, gy + 1.4 * u, 7 * u, 2 * u, 'rgba(255,213,79,0.8)');
@@ -551,7 +658,14 @@ function drawHud() {
   ctx.fillStyle = '#ff1744'; ctx.strokeStyle = '#fff59d'; ctx.lineWidth = 5;
   ctx.strokeText('VS', W / 2, top + 26); ctx.fillText('VS', W / 2, top + 26);
   ctx.font = '700 ' + Math.round(clamp(W * 0.032, 12, 18)) + 'px Arial'; ctx.fillStyle = '#fff';
-  ctx.fillText('ROUND ' + state.round + ' • ' + state.player.wins + ' x ' + state.npc.wins, W / 2, top + 62);
+  const secsLeft = state.phase === 'fight' ? Math.max(0, Math.ceil(state.roundEndsAt - state.time)) : 0;
+  ctx.fillText('ROUND ' + state.round + '/' + MAX_ROUNDS + ' • ' + state.player.wins + ' x ' + state.npc.wins +
+    (state.phase === 'fight' ? ' • ⏱ ' + secsLeft + 's' : ''), W / 2, top + 62);
+  if (state.npcFurioso && state.phase === 'fight') {
+    ctx.textAlign = 'right'; ctx.fillStyle = '#ff7043';
+    ctx.font = '900 ' + Math.round(clamp(W * 0.034, 13, 19)) + 'px Arial';
+    ctx.fillText('🔥 FURIOSO', W - pad, top + 62); ctx.textAlign = 'center';
+  }
   // curtidas 0/100
   const lw = Math.min(240, W * 0.44);
   ctx.font = '800 13px Arial'; ctx.fillStyle = '#f8bbd0';
@@ -579,6 +693,47 @@ function drawLegend() {
     if (yy > y + 8 && yy < y + lines * lineH + 8) ctx.fillText(LEGEND[idx], x + 8, yy, boxW - 14);
   }
 }
+// Fotinhas de quem mandou presente: atrás do NPC até o fim do round, e
+// a mais recente NA CARA dele por alguns segundos. Sem foto, inicial.
+const imgCache = {};
+function avatarImg(url) {
+  if (!url) return null;
+  if (!imgCache[url]) { const im = new Image(); im.crossOrigin = 'anonymous'; im.src = url; imgCache[url] = im; }
+  const im = imgCache[url];
+  return im.complete && im.naturalWidth ? im : null;
+}
+function drawAvatarCircle(cx, cy, r, person, ring) {
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.closePath();
+  ctx.fillStyle = '#4527a0'; ctx.fill(); ctx.clip();
+  const im = avatarImg(person.avatar);
+  if (im) ctx.drawImage(im, cx - r, cy - r, r * 2, r * 2);
+  else {
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '900 ' + Math.round(r * 1.1) + 'px Arial';
+    ctx.fillText((person.from || '?').trim().charAt(0).toUpperCase() || '?', cx, cy + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.lineWidth = Math.max(2, r * 0.14); ctx.strokeStyle = ring; ctx.stroke();
+}
+function drawNpcFans(floorY) {
+  const s = Math.min(W, H) / 340, u = 6 * s;
+  const baseX = state.npc.x * W;
+  state.npcFans.forEach((fan, i) => {
+    const col = i % 4, row = Math.floor(i / 4);
+    const fx = Math.min(baseX + (7.5 + col * 4.6) * u, W - (4 - col) * 4.4 * u); // nunca sai da tela
+    const fy = floorY - (17 - row * 5.2) * u + Math.sin(state.time * 5 + i * 1.6) * 0.7 * u;
+    if (fx < W - 14) drawAvatarCircle(fx, fy, 2.1 * u, fan, '#ff7043');
+  });
+}
+function drawNpcFace(floorY) {
+  if (!state.npcFace || state.time >= state.npcFace.until || state.npc.ko) return;
+  const s = Math.min(W, H) / 340, u = 6 * s;
+  const bob = Math.sin(state.time * 5 + state.npc.bobSeed) * 3 * s;
+  drawAvatarCircle(state.npc.x * W, floorY - 22.2 * u + bob, 3.6 * u, state.npcFace, '#ffd54f');
+}
 function draw() {
   ctx.save();
   if (state.time < state.shakeUntil) ctx.translate((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 10);
@@ -586,8 +741,10 @@ function draw() {
   const floorY = H - 112 - Math.max(70, H * 0.10);
   drawCrowd(96, Math.max(90, floorY - H * 0.34 - 96));
   drawRing(floorY);
+  drawNpcFans(floorY); // torcida do NPC atrás dele
   drawFighter(state.player, floorY, true);
   drawFighter(state.npc, floorY, false);
+  drawNpcFace(floorY); // foto de quem mandou presente na cara do NPC
   if (state.time < state.defendFxUntil) { // faísca + DEFENDEU!
     const fx = state.defendFxX * W + 46, fy = floorY - Math.min(W, H) * 0.42;
     ctx.font = '900 ' + Math.round(clamp(W * 0.04, 15, 24)) + 'px Arial';
@@ -605,7 +762,8 @@ function draw() {
     ctx.textAlign = 'center';
     ctx.font = '900 ' + Math.round(clamp(W * 0.13, 44, 96)) + 'px Arial';
     ctx.fillStyle = '#ff1744'; ctx.strokeStyle = '#fff59d'; ctx.lineWidth = 8;
-    ctx.strokeText('NOCAUTE!', W / 2, H * 0.34); ctx.fillText('NOCAUTE!', W / 2, H * 0.34);
+    const big = state.matchOver ? 'FIM DA LUTA!' : state.endReason === 'nocaute' ? 'NOCAUTE!' : 'TEMPO!';
+    ctx.strokeText(big, W / 2, H * 0.34); ctx.fillText(big, W / 2, H * 0.34);
   }
 }
 
@@ -618,6 +776,8 @@ function frame(now) {
   pollGamepad();
   if (!state.paused && state.phase !== 'menu') {
     state.time += dt;
+    state.crowdHeat = Math.max(0, state.crowdHeat - dt * 0.14); // torcida esfria
+    updateCrowd();
     state.legendScroll += dt * 14;
     const p = state.player, n = state.npc;
     p.cool = Math.max(0, p.cool - dt);
@@ -642,11 +802,26 @@ function frame(now) {
       p.x = clamp(p.x, 0.12, n.x - 0.14);
       aiTick(dt);
       if (p.special >= 100 || n.special >= 100) updateSpecialBtn();
+      if (state.phase === 'fight' && state.time >= state.roundEndsAt) {
+        // tempo esgotado: vence quem tem mais vida (empate não pontua)
+        endRound(p.hp === n.hp ? null : p.hp > n.hp ? p : n, 'tempo');
+      }
     } else if (state.phase === 'ko' && state.time - state.koAt > 4) {
-      state.round++; startRound(); // próximo round automático
+      if (state.matchOver) { // nova partida automática, placar zera
+        state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false;
+      } else state.round++;
+      startRound();
     }
   } else if (state.phase === 'menu') {
     state.time += dt; // plateia/lutadores respirando atrás do menu
+  }
+  if (!state.paused) {
+    // pernas: passinhos conforme anda; parado, bounce de boxeador
+    for (const f of [state.player, state.npc]) {
+      const dx = Math.abs(f.x - f.prevX); f.prevX = f.x;
+      f.moving = dx > 0.0004 ? Math.min(1, dx / Math.max(dt, 0.001) * 4) : Math.max(0, f.moving - dt * 4);
+      if (!f.ko) f.walkPhase += dt * (6 + f.moving * 13);
+    }
   }
   draw();
 }
