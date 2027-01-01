@@ -9,7 +9,8 @@
  * Partida melhor de 5 rounds (60s por round); presente de 10+ moedas
  * deixa o NPC FURIOSO até o fim do round. Foto de quem manda presente
  * aparece na cara do NPC e depois atrás dele até o round acabar.
- * Torcida ambiente sobe com os golpes. */
+ * Torcida ambiente sobe com os golpes. Arena azul de fundo (img/arena.jpg,
+ * recortada sem o HUD da imagem) com luzinhas da torcida piscando devagar. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
@@ -78,13 +79,24 @@ const dist = () => Math.abs(state.npc.x - state.player.x);
 const difficulty = () => 1 + state.player.wins * 0.18; // sobe a cada round que Tahw vence
 
 // ------------------------------------------------------------- som
-let AC = null, crowdGain = null;
+let AC = null, crowdGain = null, crowdFilter = null, masterGain = null;
 function audio() {
-  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (!AC) {
+    try {
+      AC = new (window.AudioContext || window.webkitAudioContext)();
+      // Compressor na saída: torcida pode gritar forte sem estourar/clipar.
+      const comp = AC.createDynamicsCompressor();
+      comp.threshold.value = -18; comp.knee.value = 20; comp.ratio.value = 8;
+      comp.attack.value = 0.003; comp.release.value = 0.25;
+      masterGain = AC.createGain(); masterGain.gain.value = 0.9;
+      masterGain.connect(comp).connect(AC.destination);
+    } catch (e) {}
+  }
   if (AC && AC.state === 'suspended') AC.resume();
   if (AC && !crowdGain) startCrowd();
   return AC;
 }
+function out() { return masterGain || AC.destination; }
 // Torcida de estádio em loop: ruído filtrado (murmúrio de multidão) com
 // volume seguindo state.crowdHeat, que sobe a cada golpe e decai sozinho.
 function startCrowd() {
@@ -99,48 +111,79 @@ function startCrowd() {
     ch[i] = last * 3.2;
   }
   const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
-  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 500; f.Q.value = 0.6;
+  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 520; f.Q.value = 0.55;
+  crowdFilter = f;
   crowdGain = ac.createGain(); crowdGain.gain.value = 0;
-  src.connect(f).connect(crowdGain).connect(ac.destination); src.start();
+  src.connect(f).connect(crowdGain).connect(out()); src.start();
+  // segunda camada mais aguda (vozes/assobios ao fundo) pra encher o estádio
+  const src2 = ac.createBufferSource(); src2.buffer = buf; src2.loop = true; src2.playbackRate.value = 1.7;
+  const f2 = ac.createBiquadFilter(); f2.type = 'bandpass'; f2.frequency.value = 1250; f2.Q.value = 0.8;
+  const g2 = ac.createGain(); g2.gain.value = 0.35;
+  src2.connect(f2).connect(g2).connect(crowdGain); src2.start();
   const lfo = ac.createOscillator(), lfoG = ac.createGain(); // ondulação da torcida
-  lfo.frequency.value = 0.13; lfoG.gain.value = 140;
+  lfo.frequency.value = 0.13; lfoG.gain.value = 160;
   lfo.connect(lfoG).connect(f.frequency); lfo.start();
 }
 function updateCrowd() {
   if (!crowdGain || !AC) return;
-  const target = state.sound ? 0.015 + state.crowdHeat * 0.16 : 0;
-  crowdGain.gain.setTargetAtTime(target, AC.currentTime, 0.25);
+  const target = state.sound ? 0.04 + state.crowdHeat * 0.30 : 0;
+  crowdGain.gain.setTargetAtTime(target, AC.currentTime, 0.22);
+  if (crowdFilter) crowdFilter.frequency.setTargetAtTime(480 + state.crowdHeat * 620, AC.currentTime, 0.3);
 }
 // Grito da torcida: rajada de ruído agudo + assobios, força conforme o golpe.
 function crowdShout(intensity) {
   if (!state.sound) return; const ac = audio(); if (!ac) return;
-  noise(0.7 + intensity * 0.5, 0.10 + intensity * 0.16, 1600);
-  const whistles = 1 + Math.round(intensity * 3);
+  noise(0.9 + intensity * 0.7, 0.16 + intensity * 0.22, 1900);
+  noise(0.6 + intensity * 0.4, 0.10 + intensity * 0.14, 900, 0.08);
+  const whistles = 2 + Math.round(intensity * 4);
   for (let i = 0; i < whistles; i++) {
-    setTimeout(() => tone(1400 + Math.random() * 900, 0.22, 'sine', 0.03 + intensity * 0.03, 2200), i * 90);
+    tone(1400 + Math.random() * 900, 0.22, 'sine', 0.035 + intensity * 0.035, 2200, i * 0.09);
+  }
+  // palmas: rajadas curtas de ruído em ritmo de torcida
+  const claps = 4 + Math.round(intensity * 8);
+  for (let i = 0; i < claps; i++) {
+    noise(0.045, 0.05 + intensity * 0.05, 2600, 0.05 + i * (0.11 + Math.random() * 0.05));
+  }
+}
+// "Oooh!" da torcida quando um golpe forte acerta: vozes descendo juntas.
+function crowdOoh(intensity) {
+  if (!state.sound) return; const ac = audio(); if (!ac) return;
+  for (let i = 0; i < 3; i++) {
+    const o = ac.createOscillator(), g = ac.createGain(), f = ac.createBiquadFilter();
+    o.type = 'sawtooth';
+    const base = 190 - i * 28;
+    o.frequency.setValueAtTime(base * 1.25, ac.currentTime);
+    o.frequency.exponentialRampToValueAtTime(base, ac.currentTime + 0.45);
+    f.type = 'bandpass'; f.frequency.value = 620 - i * 90; f.Q.value = 2.2;
+    g.gain.setValueAtTime(0.0001, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.05 + intensity * 0.05, ac.currentTime + 0.09);
+    g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.55);
+    o.connect(f).connect(g).connect(out()); o.start(); o.stop(ac.currentTime + 0.6);
   }
 }
 function crowdExcite(amount) {
   state.crowdHeat = clamp(state.crowdHeat + amount, 0, 1);
 }
-function tone(f, d, type, vol, slide) {
+function tone(f, d, type, vol, slide, delay) {
   if (!state.sound) return; const ac = audio(); if (!ac) return;
+  const t0 = ac.currentTime + (delay || 0);
   const o = ac.createOscillator(), g = ac.createGain();
-  o.type = type || 'square'; o.frequency.setValueAtTime(f, ac.currentTime);
-  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), ac.currentTime + d);
-  g.gain.setValueAtTime(vol || 0.12, ac.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + d);
-  o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d);
+  o.type = type || 'square'; o.frequency.setValueAtTime(f, t0);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t0 + d);
+  g.gain.setValueAtTime(vol || 0.12, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + d);
+  o.connect(g).connect(out()); o.start(t0); o.stop(t0 + d);
 }
-function noise(d, vol, freq) {
+function noise(d, vol, freq, delay) {
   if (!state.sound) return; const ac = audio(); if (!ac) return;
-  const buf = ac.createBuffer(1, ac.sampleRate * d, ac.sampleRate);
+  const t0 = ac.currentTime + (delay || 0);
+  const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate * d), ac.sampleRate);
   const ch = buf.getChannelData(0); for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
   const src = ac.createBufferSource(); src.buffer = buf;
   const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 900;
-  const g = ac.createGain(); g.gain.setValueAtTime(vol, ac.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + d);
-  src.connect(f).connect(g).connect(ac.destination); src.start();
+  const g = ac.createGain(); g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + d);
+  src.connect(f).connect(g).connect(out()); src.start(t0);
 }
 const sfx = {
   punch: () => { noise(0.12, 0.25, 700); tone(120, 0.12, 'sine', 0.2, 50); },
@@ -169,8 +212,12 @@ function hit(attacker, defender, dmg, kind) {
     }
   } else sfx.punch();
   // quanto mais golpes, mais a torcida grita (forte/especial grita mais)
-  crowdExcite(kind === 'special' ? 0.55 : kind === 'strong' ? 0.34 : 0.16);
-  if (!blocked && (kind === 'strong' || kind === 'special')) crowdShout(kind === 'special' ? 1 : 0.55);
+  crowdExcite(kind === 'special' ? 0.75 : kind === 'strong' ? 0.45 : 0.22);
+  if (blocked) { crowdExcite(0.12); if (kind !== 'fast') crowdShout(0.4); }
+  else if (kind === 'strong' || kind === 'special') {
+    crowdOoh(kind === 'special' ? 1 : 0.7);
+    crowdShout(kind === 'special' ? 1 : 0.65);
+  } else if (state.crowdHeat > 0.65 && Math.random() < 0.4) crowdShout(0.35);
   defender.hp = Math.max(0, defender.hp - final);
   defender.hurtT = blocked ? 0.12 : 0.3;
   if (!blocked) defender.x = clamp(defender.x + attacker.dir * 0.012, 0.12, 0.88);
@@ -519,6 +566,72 @@ $('test-special').onclick = () => { state.player.special = 100; updateSpecialBtn
 
 // ------------------------------------------------------------- desenho pixel art
 function px(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+
+// ------------------------------------------------------------- arena azul
+// Fundo da luta: imagem que o Tahw mandou, recortada ABAIXO do HUD
+// desenhado nela (sem duplicar TAHW/NPC/VS/ROUND). O chão do ringue da
+// imagem fica a ~77% da altura dela; alinhamos esse ponto com os pés
+// dos lutadores (floorY), em cover, sem distorcer. Se não carregar,
+// cai pro fundo desenhado (drawCrowd + drawRing).
+const arenaImg = new Image();
+let arenaReady = false;
+arenaImg.onload = () => { arenaReady = true; };
+arenaImg.src = 'img/arena.jpg';
+const ARENA_FLOOR = 0.77; // fração da imagem onde fica o meio do ringue azul
+function arenaLayout(floorY) {
+  if (!arenaReady || !arenaImg.naturalWidth) return null;
+  const scale = Math.max(W / arenaImg.naturalWidth, H / arenaImg.naturalHeight); // cover
+  const dw = arenaImg.naturalWidth * scale, dh = arenaImg.naturalHeight * scale;
+  return { dx: (W - dw) / 2, dy: floorY - ARENA_FLOOR * dh, dw, dh };
+}
+// Luzinhas amarelas na arquibancada (celulares da torcida): cada uma
+// acende DEVAGAR, fica um tempo e apaga devagar, em ritmo aleatório
+// próprio (fade senoidal suave) — torcida viva, sem piscar forte.
+const crowdLights = (() => {
+  let seed = 1234567;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const lights = [];
+  for (let i = 0; i < 46; i++) {
+    lights.push({
+      x: 0.05 + rnd() * 0.90,          // fração da largura da imagem
+      y: 0.30 + rnd() * 0.30,          // área da arquibancada, acima das cordas
+      period: 3.5 + rnd() * 5,         // ciclo lento: 3,5s a 8,5s
+      phase: rnd() * Math.PI * 2,
+      size: 2.4 + rnd() * 2.6
+    });
+  }
+  return lights;
+})();
+function drawCrowdLights(layout) {
+  for (const l of crowdLights) {
+    const wave = 0.5 + 0.5 * Math.sin(state.time * (Math.PI * 2 / l.period) + l.phase);
+    const alpha = Math.pow(wave, 2.4); // acende devagar, segura, apaga devagar
+    if (alpha < 0.03) continue;
+    const x = layout.dx + l.x * layout.dw, y = layout.dy + l.y * layout.dh;
+    if (x < -10 || x > W + 10 || y < 0 || y > H) continue;
+    const r = l.size * Math.max(0.8, layout.dw / 720);
+    ctx.fillStyle = 'rgba(255,160,40,' + (alpha * 0.28).toFixed(3) + ')'; // halo
+    ctx.fillRect(x - r * 1.8, y - r * 1.8, r * 3.6, r * 3.6);
+    ctx.fillStyle = 'rgba(255,213,79,' + (0.25 + alpha * 0.75).toFixed(3) + ')'; // pontinho
+    ctx.fillRect(x - r / 2, y - r / 2, r, r);
+  }
+}
+function drawArena(floorY) {
+  const layout = arenaLayout(floorY);
+  if (!layout) { // fallback: fundo desenhado original
+    drawCrowd(96, Math.max(90, floorY - H * 0.34 - 96));
+    drawRing(floorY);
+    return;
+  }
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#0a1e5e'); grad.addColorStop(1, '#050a2e');
+  ctx.fillStyle = grad; ctx.fillRect(-20, -20, W + 40, H + 40);
+  const prevSmooth = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = true; // foto/pixel art grande: suave, sem serrilhar
+  ctx.drawImage(arenaImg, layout.dx, layout.dy, layout.dw, layout.dh);
+  ctx.imageSmoothingEnabled = prevSmooth;
+  drawCrowdLights(layout); // atrás dos lutadores, nunca por cima deles
+}
 function drawCrowd(top, height) {
   px(0, top, W, height, '#241243');
   const cols = Math.ceil(W / 46), rows = Math.max(2, Math.floor(height / 44));
@@ -546,8 +659,9 @@ function drawRing(floorY) {
   px(postL - 6, top - 14, 12, floorY - top + 14, '#b71c1c');
   px(postR - 6, top - 14, 12, floorY - top + 14, '#0d47a1');
 }
+function fighterScale() { return Math.min(W / 340, H / 600); }
 function drawFighter(f, floorY, isPlayer) {
-  const s = Math.min(W, H) / 340; // escala pixel
+  const s = fighterScale(); // escala pixel
   const x = f.x * W;
   const bob = f.ko ? 0 : Math.sin(state.time * 5 + f.bobSeed) * 3 * s;
   const hurt = f.hurtT > 0 && Math.floor(state.time * 18) % 2 === 0;
@@ -680,7 +794,7 @@ function drawHud() {
 function drawLegend() {
   if (state.bannerActive) return; // some durante o banner
   const arcadeH = 112;
-  const boxW = Math.min(300, W * 0.62), lineH = 19, lines = 4;
+  const boxW = Math.min(260, W * 0.58), lineH = 19, lines = 3;
   const x = 8, y = H - arcadeH - lines * lineH - 14;
   ctx.fillStyle = 'rgba(10,6,30,0.55)';
   ctx.fillRect(x, y, boxW, lines * lineH + 10);
@@ -719,7 +833,7 @@ function drawAvatarCircle(cx, cy, r, person, ring) {
   ctx.lineWidth = Math.max(2, r * 0.14); ctx.strokeStyle = ring; ctx.stroke();
 }
 function drawNpcFans(floorY) {
-  const s = Math.min(W, H) / 340, u = 6 * s;
+  const s = fighterScale(), u = 6 * s;
   const baseX = state.npc.x * W;
   state.npcFans.forEach((fan, i) => {
     const col = i % 4, row = Math.floor(i / 4);
@@ -730,7 +844,7 @@ function drawNpcFans(floorY) {
 }
 function drawNpcFace(floorY) {
   if (!state.npcFace || state.time >= state.npcFace.until || state.npc.ko) return;
-  const s = Math.min(W, H) / 340, u = 6 * s;
+  const s = fighterScale(), u = 6 * s;
   const bob = Math.sin(state.time * 5 + state.npc.bobSeed) * 3 * s;
   drawAvatarCircle(state.npc.x * W, floorY - 22.2 * u + bob, 3.6 * u, state.npcFace, '#ffd54f');
 }
@@ -738,9 +852,9 @@ function draw() {
   ctx.save();
   if (state.time < state.shakeUntil) ctx.translate((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 10);
   px(-20, -20, W + 40, H + 40, '#1b0f3d');
-  const floorY = H - 112 - Math.max(70, H * 0.10);
-  drawCrowd(96, Math.max(90, floorY - H * 0.34 - 96));
-  drawRing(floorY);
+  // pés no meio do ringue azul, acima dos botões arcade (112px embaixo)
+  const floorY = Math.max(200, Math.min(H * 0.74, H - 150));
+  drawArena(floorY);
   drawNpcFans(floorY); // torcida do NPC atrás dele
   drawFighter(state.player, floorY, true);
   drawFighter(state.npc, floorY, false);
@@ -776,7 +890,7 @@ function frame(now) {
   pollGamepad();
   if (!state.paused && state.phase !== 'menu') {
     state.time += dt;
-    state.crowdHeat = Math.max(0, state.crowdHeat - dt * 0.14); // torcida esfria
+    state.crowdHeat = Math.max(0, state.crowdHeat - dt * 0.10); // torcida esfria devagar
     updateCrowd();
     state.legendScroll += dt * 14;
     const p = state.player, n = state.npc;
