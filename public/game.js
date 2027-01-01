@@ -30,7 +30,10 @@
  * lutadores: luzinhas da torcida, poeira leve, vagalumes ou folhas.
  * Especial com animação própria dos dois (soco de fogo do Tahw, soco de
  * energia azul do Chat): só dispara com a barrinha cheia, sequência
- * inteira prepara -> soco -> guarda, impacto no frame do golpe. */
+ * inteira prepara -> soco -> guarda, impacto no frame do golpe.
+ * Capivara (30) cura grande E ativa o MODO SUPER do Tahw (aura vermelha
+ * de fogo) até o fim do round, espelhando o furioso do Chat: transformação,
+ * luta/comemoração/derrota com aura, mais dano e um pouco mais rápido. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
@@ -51,7 +54,7 @@ const GIFTS = {
   candy_cane:  { emoji: '🍬', label: 'Bengala Doce', coins: 1,  side: 'tahw', desc: 'escudo pra você por 7s' },
   love_you:    { emoji: '💗', label: 'Amo você', coins: 1,  side: 'tahw', desc: 'você recupera vida' },
   heart_hands: { emoji: '🫶', label: 'Mãos coração', coins: 5,  side: 'tahw', desc: 'você rápido por 8s' },
-  capybara:    { emoji: '🦫', label: 'Capivara', coins: 30, side: 'tahw', desc: 'cura grande sua', img: 'img/gift-capybara.png' },
+  capybara:    { emoji: '🦫', label: 'Capivara', coins: 30, side: 'tahw', desc: 'cura + MODO SUPER 🔥', img: 'img/gift-capybara.png' },
   // 😈 ajudam o Chat
   rose:        { emoji: '🌹', label: 'Rosa', coins: 1,  side: 'chat', desc: 'soco forte do Chat — defenda!', img: 'img/gift-rose.png' },
   gg:          { emoji: 'GG', label: 'GG', coins: 1,  side: 'chat', desc: 'combo de 3 do Chat — defenda!', img: 'img/gift-gg.png' },
@@ -101,6 +104,7 @@ const state = {
   playerShieldUntil: 0, playerFastUntil: 0, // Bengala Doce / Mãos coração
   npcWindupUntil: 0, // CHAT preparando soco de presente (telegrafia)
   npcFurioso: false, npcFuriosoAt: -9, // Mini Dino: CHAT mais forte até o fim do round (aura azul)
+  playerSuper: false, playerSuperAt: -9, // Capivara: Tahw MODO SUPER até o fim do round (aura vermelha)
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
   helpers: { tahw: {}, chat: {} }, // ranking da partida: quem mais ajudou cada lado
@@ -345,9 +349,10 @@ function launchSpecial(attacker, defender, dmg, dur, impactDelay) {
   attacker.block = false; attacker.duck = false; attacker.duckUntil = 0;
   schedule(impactDelay, () => { if (state.phase === 'fight') hit(attacker, defender, dmg, 'special'); });
 }
+const playerTransforming = () => state.playerSuper && state.phase === 'fight' && state.time - state.playerSuperAt < 0.9;
 function playerPunch(kind) {
   const p = state.player;
-  if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck || p.specialT > 0) return;
+  if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck || p.specialT > 0 || playerTransforming()) return; // transformando: aura explodindo
   p.block = false;
   // Chat às vezes agacha pra desviar do soco (forte/especial é mais
   // difícil de esquivar; sobe um pouquinho conforme o Tahw vence rounds)
@@ -358,16 +363,18 @@ function playerPunch(kind) {
     if (Math.random() < chance) { n.duck = true; n.duckUntil = state.time + 0.45; n.block = false; }
   }
   const fast = state.time < state.playerFastUntil; // Mãos coração: soca mais rápido
-  if (kind === 'fast') { p.cool = fast ? 0.20 : 0.34; hit(p, state.npc, 4, 'fast'); }
-  else if (kind === 'strong') { p.cool = fast ? 0.45 : 0.75; hit(p, state.npc, 10, 'strong'); }
+  const mult = state.playerSuper ? 1.35 : 1; // MODO SUPER bate mais forte (espelha o furioso)
+  const coolMult = state.playerSuper ? 0.85 : 1; // e soca um pouco mais rápido
+  if (kind === 'fast') { p.cool = (fast ? 0.20 : 0.34) * coolMult; hit(p, state.npc, Math.round(4 * mult), 'fast'); }
+  else if (kind === 'strong') { p.cool = (fast ? 0.45 : 0.75) * coolMult; hit(p, state.npc, Math.round(10 * mult), 'strong'); }
   else if (kind === 'special') {
     if (p.special < 100) return;
-    p.special = 0; p.cool = 0.9; sfx.special();
+    p.special = 0; p.cool = 0.9 * coolMult; sfx.special();
     // avança pro especial e para na distância do braço esticado, sem colar
     const b = ringBounds();
     p.x = clamp(state.npc.x - Math.max(minGap() * 1.05, rangeFor('special') * 0.85), b.lo, b.hi);
     resolveSpacing();
-    launchSpecial(p, state.npc, 20, 0.9, 0.34); // 8 frames de fogo, impacto no frame da explosão
+    launchSpecial(p, state.npc, Math.round(20 * mult), 0.9, state.playerSuper ? 0.5 : 0.34); // fogo: 8 frames (5 no super), impacto no frame da explosão
   }
   updateSpecialBtn();
 }
@@ -432,6 +439,8 @@ function endRound(winner, reason) {
   state.phase = 'ko'; state.koAt = state.time; state.endReason = reason;
   state.roundWinner = winner === state.player ? 'tahw' : winner === state.npc ? 'chat' : null;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcWindupUntil = 0; // fúria acaba com o round
+  // MODO SUPER fica durante a tela de fim: comemoração/derrota com aura;
+  // desliga no startRound (acabou o round, volta ao normal)
   state.matchOver = state.player.wins >= 3 || state.npc.wins >= 3 || state.round >= MAX_ROUNDS;
   sfx.bell(); sfx.crowd();
   // Comemoração: campeão da partida pula alegre ~6s no meio do ringue
@@ -489,6 +498,7 @@ function startRound() {
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
   state.npcWindupUntil = 0; state.defendFxUntil = 0;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
+  state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
   state.playerFace = null; state.playerFans = [];
   state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
   pickNextArena(); // arena nova sorteada a cada round, sem repetir a anterior
@@ -560,6 +570,12 @@ function activateFurioso() {
   showToast('🔥 CHAT FURIOSO até o fim do round!');
   crowdExcite(0.5); crowdShout(0.8);
 }
+function activateSuper() {
+  if (state.playerSuper) return; // não empilha nem re-transforma
+  state.playerSuper = true; state.playerSuperAt = state.time; // transformação com aura vermelha
+  showToast('🔥 MODO SUPER até o fim do round!');
+  crowdExcite(0.5); crowdShout(0.8);
+}
 function applyGift(key, diamonds) {
   const p = state.player, n = state.npc;
   switch (key) {
@@ -568,7 +584,7 @@ function applyGift(key, diamonds) {
       state.playerShieldUntil = state.time + 7; sfx.heal(); break;
     case 'love_you': p.hp = Math.min(100, p.hp + 8); sfx.heal(); break;
     case 'heart_hands': state.playerFastUntil = state.time + 8; break; // anda e soca rápido
-    case 'capybara': p.hp = Math.min(100, p.hp + 22); sfx.heal(); break;
+    case 'capybara': p.hp = Math.min(100, p.hp + 22); sfx.heal(); activateSuper(); break; // cura grande + MODO SUPER
     // 😈 ajudam o Chat
     case 'rose': giftPunch(0.8, 'strong'); break;
     case 'gg': [0.8, 1.3, 1.8].forEach(t => giftPunch(t, 'fast')); break;
@@ -1009,6 +1025,25 @@ function tahwSprite(name) {
   const im = tahwSprites[name];
   return im && im.complete && im.naturalWidth ? im : null;
 }
+// MODO SUPER (Capivara): aura vermelha de fogo até o fim do round. Folhas
+// de fundo preto recortadas sem franja branca/clara/preta (conferido
+// composto em fundo escuro e claro), canvas 448x320 (lose6 640x320), pés
+// em y=310 e âncora no centro horizontal do canvas.
+const TAHW_SUPER_NAMES = ['transform1', 'transform2', 'transform3', 'transform4', 'transform5',
+  'idle', 'idle2', 'walk1', 'walk2', 'walk3', 'walk4', 'punch1', 'punch2', 'block', 'duck', 'hurt',
+  'special1', 'special2', 'special3', 'special4', 'special5',
+  'celeb1', 'celeb2', 'celeb3',
+  'lose1', 'lose2', 'lose3', 'lose4', 'lose5', 'lose6'];
+const tahwSuperSprites = {};
+for (const name of TAHW_SUPER_NAMES) {
+  const im = new Image();
+  im.src = 'img/tahw-super-' + name + '.png';
+  tahwSuperSprites[name] = im;
+}
+function tahwSuperSprite(name) {
+  const im = tahwSuperSprites[name];
+  return im && im.complete && im.naturalWidth ? im : null;
+}
 // Animação de agachamento dele: duckAnim vai de 0 (de pé) a 1 (agachado
 // fundo). Segurando, desce duck1->duck5 e segura no fundo; soltou,
 // levanta duck6->duck8 e volta pra guarda. A esquiva vale enquanto
@@ -1030,7 +1065,7 @@ function drawTahwSprite(f, floorY) {
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'chat';
   const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
   const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
-  const bob = defeated || roundLost || f.specialT > 0 ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
+  const bob = defeated || roundLost || f.specialT > 0 || playerTransforming() ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
     : celebrating ? -jump * 26 * s
     : f.duck || f.duckAnim > 0 ? 0 // agachando/levantando: pés plantados no chão
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
@@ -1068,7 +1103,36 @@ function drawTahwSprite(f, floorY) {
     if (f.moveDir < 0) idx = 5 - idx; // andando pra trás, frames em reverso
     name = 'walk' + (idx + 1);
   }
-  const im = tahwSprite(name) || idle;
+  // MODO SUPER: luta, comemora e perde com os sprites de aura vermelha
+  // até o round acabar; na ativação, sequência de transformação.
+  let superIm = null;
+  if (state.playerSuper && (state.phase === 'fight' || state.phase === 'ko')) {
+    const t = state.time - state.koAt;
+    let sname;
+    if (defeated) sname = t < 0.9 ? 'lose1' : t < 1.8 ? 'lose2' : t < 2.8 ? 'lose3'
+      : t < 4.0 ? 'lose4' : t < 5.5 ? 'lose5' : 'lose6'; // derrota com aura, segura deitado
+    else if (roundLost) sname = t < 0.55 ? 'lose1' : t < 1.1 ? 'lose2' : t < 1.7 ? 'lose3'
+      : t < 2.5 ? 'lose4' : t < 3.2 ? 'lose5' : t < 3.6 ? 'lose6' : 'idle'; // cai com aura e levanta
+    else if (matchCeleb) { const seq = [1, 2, 3, 2]; sname = 'celeb' + seq[Math.floor(t * 5) % seq.length]; }
+    else if (tired) sname = 'hurt';
+    else if (playerTransforming()) sname = 'transform' + (1 + Math.min(4, Math.floor((state.time - state.playerSuperAt) / 0.9 * 5)));
+    else if (f.specialT > 0) {
+      const prog = 1 - f.specialT / Math.max(0.01, f.specialDur);
+      sname = 'special' + (1 + Math.min(4, Math.floor(prog * 5)));
+    }
+    else if (f.punchT > 0) sname = name === 'punch2' ? 'punch2' : 'punch1';
+    else if (f.duck || f.duckAnim > 0) sname = 'duck';
+    else if (f.block) sname = 'block';
+    else if (f.hurtT > 0.08) sname = 'hurt';
+    else if (f.moving > 0.15 && !celebrating) {
+      let idx = Math.floor(f.walkPhase / 1.1) % 4;
+      if (f.moveDir < 0) idx = 3 - idx; // andando pra trás, frames em reverso
+      sname = 'walk' + (idx + 1);
+    }
+    else sname = Math.floor(state.time * 2.2) % 2 ? 'idle2' : 'idle'; // guarda com aura pulsando
+    superIm = tahwSuperSprite(sname); // sem sprite, volta o Tahw normal
+  }
+  const im = superIm || tahwSprite(name) || idle;
   ctx.save();
   ctx.translate(f.x * W, floorY);
   // sombra no chão (encolhe quando ele pula comemorando)
@@ -1089,23 +1153,25 @@ function drawTahwSprite(f, floorY) {
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(129,212,250,0.9)'; ctx.lineWidth = Math.max(2, 0.5 * u);
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.stroke();
-  } else if (!f.ko && state.time < state.playerFastUntil) {
+  } else if (!f.ko && !superIm && state.time < state.playerFastUntil) { // aura do super já vem no sprite
     const pulse = 0.13 + Math.sin(state.time * 10) * 0.05;
     ctx.fillStyle = 'rgba(0,230,118,' + pulse.toFixed(3) + ')';
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.2 * u, 15.8 * u, 0, 0, Math.PI * 2); ctx.fill();
   }
   const isSpecial = name.indexOf('special') === 0 && im.width > 288; // canvas largo: fogo tem espaço
-  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial ? 1.06 : 1);
+  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm ? 1.06 : 1);
   const destW = destH * im.width / 256;
-  const squash = tired && !defeated ? 0.92 : 1;
-  const drawY = bob - destH * squash * 248 / 256;
+  const squash = tired && !defeated && !superIm ? 0.92 : 1;
+  // super: canvas 448x320, pés em y=310, âncora no centro do canvas
+  const drawY = bob - destH * (superIm ? 310 / 256 : squash * 248 / 256);
+  const drawX = superIm ? -(im.width / 2) * (31 / 256) * u : (isSpecial ? -12.1 : -11) * u;
   ctx.imageSmoothingEnabled = false; // pixel art nítida
-  if (f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
+  if (!superIm && f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
     ctx.filter = 'brightness(2.2) saturate(0.2)'; // piscada de dano
   }
-  ctx.drawImage(im, (isSpecial ? -12.1 : -11) * u, drawY, destW, destH * squash);
+  ctx.drawImage(im, drawX, drawY, destW, destH * (superIm ? im.height / 256 : squash));
   ctx.filter = 'none';
-  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial) { // rastro dourado (só sem sprite de especial)
+  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm) { // rastro dourado (só sem sprite de especial)
     px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
     px(18.6 * u, -22.5 * u + bob, 2.2 * u, 6.4 * u, 'rgba(255,213,79,0.9)');
   }
@@ -1427,6 +1493,11 @@ function drawHud() {
   const secsLeft = state.phase === 'fight' ? Math.max(0, Math.ceil(state.roundEndsAt - state.time)) : 0;
   ctx.fillText('ROUND ' + state.round + '/' + MAX_ROUNDS + ' • ' + state.player.wins + ' x ' + state.npc.wins +
     (state.phase === 'fight' ? ' • ⏱ ' + secsLeft + 's' : ''), W / 2, top + 62);
+  if (state.playerSuper && state.phase === 'fight') {
+    ctx.textAlign = 'left'; ctx.fillStyle = '#ff7043';
+    ctx.font = '900 ' + Math.round(clamp(W * 0.034, 13, 19)) + 'px Arial';
+    ctx.fillText('🔥 SUPER', pad, top + 62); ctx.textAlign = 'center';
+  }
   if (state.npcFurioso && state.phase === 'fight') {
     ctx.textAlign = 'right'; ctx.fillStyle = '#ff7043';
     ctx.font = '900 ' + Math.round(clamp(W * 0.034, 13, 19)) + 'px Arial';
@@ -1594,14 +1665,14 @@ function frame(now) {
       state.bannerActive = false; $('banner').classList.add('hidden');
     }
     if (state.phase === 'fight') {
-      p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0; // agachado desvia, mas não anda nem soca
+      p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0 && !playerTransforming(); // agachado desvia, mas não anda nem soca
       // progresso da animação de agachamento: ~0,22s pra descer/levantar
       p.duckAnim = clamp(p.duckAnim + (p.duck ? dt : -dt) / 0.22, 0, 1);
-      p.block = input.block && !p.duck && p.specialT <= 0;
+      p.block = input.block && !p.duck && p.specialT <= 0 && !playerTransforming();
       n.duck = state.time < n.duckUntil && !n.ko;
       // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
-      const move = toFrac(state.time < state.playerFastUntil ? 22.7 : 15) * dt;
-      if (!p.block && !p.duck && p.specialT <= 0) { // parado durante a sequência do especial
+      const move = toFrac(Math.max(state.time < state.playerFastUntil ? 22.7 : 15, state.playerSuper ? 18.8 : 0)) * dt; // super anda um pouco mais rápido
+      if (!p.block && !p.duck && p.specialT <= 0 && !playerTransforming()) { // parado no especial/transformação
         if (input.left) p.x -= move;
         if (input.right) p.x += move;
       }
