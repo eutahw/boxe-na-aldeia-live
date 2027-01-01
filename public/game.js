@@ -23,8 +23,14 @@
  * do sprite — os golpes acertam frente a frente, sem colar os corpos.
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
  * e a próxima luta só começa quando o Tahw apertar o botão.
- * Torcida ambiente sobe com os golpes. Arena azul de fundo (img/arena.jpg,
- * recortada sem o HUD da imagem) com luzinhas da torcida piscando devagar. */
+ * Torcida ambiente sobe com os golpes. Quatro arenas de fundo (azul neon,
+ * aldeia no pôr do sol, noite de lua cheia e mata de dia; imagens dele
+ * recortadas sem o HUD desenhado), sorteadas a cada round sem repetir a
+ * mesma em sequência, cada uma com seu efeito de ambiente atrás dos
+ * lutadores: luzinhas da torcida, poeira leve, vagalumes ou folhas.
+ * Especial com animação própria dos dois (soco de fogo do Tahw, soco de
+ * energia azul do Chat): só dispara com a barrinha cheia, sequência
+ * inteira prepara -> soco -> guarda, impacto no frame do golpe. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
@@ -80,7 +86,7 @@ const BANNER_SECONDS = 5; // mensagem de presente fica um pouquinho mais na tela
 // ------------------------------------------------------------- estado
 function fighter(name, x, dir, glove, skin) {
   return { name, x, dir, glove, skin, hp: 100, special: 0, wins: 0,
-    punchT: 0, punchKind: '', hurtT: 0, block: false, duck: false, duckUntil: 0, duckAnim: 0, ko: false, koT: 0,
+    punchT: 0, punchKind: '', specialT: 0, specialDur: 0, hurtT: 0, block: false, duck: false, duckUntil: 0, duckAnim: 0, ko: false, koT: 0,
     cool: 0, bobSeed: Math.random() * 9, prevX: x, walkPhase: Math.random() * 9, moving: 0,
     celebrateUntil: 0, tired: false, moveDir: 0, roundDown: false }; // comemoração / cansado / caído no round
 }
@@ -101,7 +107,7 @@ const state = {
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
-  aiNext: 0, koAt: 0, legendScroll: 0, sound: localStorage.getItem('boxe-sound') !== '0'
+  aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0'
 };
 const input = { left: false, right: false, block: false, duck: false };
 const MAX_ROUNDS = 5, ROUND_TIME = 60; // melhor de 5, 60s por round
@@ -331,9 +337,17 @@ function hit(attacker, defender, dmg, kind) {
 }
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+// Especial animado: sequência inteira (prepara -> soco com fogo/energia ->
+// volta à guarda) e o impacto cai no frame do golpe, não no aperto do
+// botão — defesa/esquiva/alcance valem no instante do impacto, como antes.
+function launchSpecial(attacker, defender, dmg, dur, impactDelay) {
+  attacker.specialT = dur; attacker.specialDur = dur; attacker.punchKind = 'special';
+  attacker.block = false; attacker.duck = false; attacker.duckUntil = 0;
+  schedule(impactDelay, () => { if (state.phase === 'fight') hit(attacker, defender, dmg, 'special'); });
+}
 function playerPunch(kind) {
   const p = state.player;
-  if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck) return;
+  if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck || p.specialT > 0) return;
   p.block = false;
   // Chat às vezes agacha pra desviar do soco (forte/especial é mais
   // difícil de esquivar; sobe um pouquinho conforme o Tahw vence rounds)
@@ -353,7 +367,7 @@ function playerPunch(kind) {
     const b = ringBounds();
     p.x = clamp(state.npc.x - Math.max(minGap() * 1.05, rangeFor('special') * 0.85), b.lo, b.hi);
     resolveSpacing();
-    hit(p, state.npc, 20, 'special');
+    launchSpecial(p, state.npc, 20, 0.9, 0.34); // 8 frames de fogo, impacto no frame da explosão
   }
   updateSpecialBtn();
 }
@@ -363,6 +377,10 @@ function playerPunch(kind) {
 function npcPunch(kind, gift) {
   const n = state.npc;
   if (state.phase !== 'fight' || n.ko || n.duck) return;
+  if (n.specialT > 0) { // no meio do especial: presente espera a sequência acabar
+    if (gift) schedule(0.35, () => npcPunch(kind, gift));
+    return;
+  }
   const d = difficulty() * (state.npcFurioso ? 1.35 : 1); // furioso bate mais forte
   // presente/especial: Chat avança até a distância do braço esticado e
   // para nela, sem ficar por cima do Tahw
@@ -376,7 +394,7 @@ function npcPunch(kind, gift) {
   else if (kind === 'strong') hit(n, state.player, Math.round((gift ? 13 : 9) * d), 'strong');
   else if (kind === 'special') {
     sfx.special();
-    hit(n, state.player, Math.round(18 * d), 'special');
+    launchSpecial(n, state.player, Math.round(18 * d), 0.95, 0.38); // 10 frames de energia azul
   }
 }
 // Agenda soco de presente com telegrafia: banner já apareceu, CHAT levanta
@@ -421,7 +439,7 @@ function endRound(winner, reason) {
   // Perdedor fica caído (nocaute) ou sentado/cansado no canto.
   const champF = state.player.wins > state.npc.wins ? state.player
     : state.npc.wins > state.player.wins ? state.npc : null;
-  for (const f of [state.player, state.npc]) { f.celebrateUntil = 0; f.tired = false; f.roundDown = false; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.punchT = 0; }
+  for (const f of [state.player, state.npc]) { f.celebrateUntil = 0; f.tired = false; f.roundDown = false; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.punchT = 0; f.specialT = 0; }
   if (state.matchOver) {
     if (champF) {
       champF.celebrateUntil = Infinity; // comemora até apertar PRÓXIMA LUTA
@@ -460,7 +478,7 @@ function endRound(winner, reason) {
   setTimeout(() => { if (state.phase === 'ko' && !state.paused) $('ko-screen').classList.remove('hidden'); }, state.matchOver ? 4200 : 1600); // campeão pula / perdedor cai antes do cartão
 }
 function startRound() {
-  for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
+  for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
   state.roundWinner = null;
   state.confetti = [];
   // largada frente a frente, um pouco fora do alcance: precisam avançar
@@ -473,6 +491,7 @@ function startRound() {
   state.npcFurioso = false; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.playerFace = null; state.playerFans = [];
   state.roundEndsAt = state.time + ROUND_TIME; state.endReason = '';
+  pickNextArena(); // arena nova sorteada a cada round, sem repetir a anterior
   state.crowdWaveEnv = 0; state.crowdWaveUntil = 0; state.nextCrowdWaveAt = state.time + 6 + Math.random() * 7;
   $('ko-screen').classList.add('hidden');
   $('next-match-btn').classList.add('hidden');
@@ -499,6 +518,7 @@ function updateSpecialBtn() {
 function aiTick(dt) {
   const n = state.npc, p = state.player;
   if (n.ko || p.ko) return;
+  if (n.specialT > 0) { n.block = false; return; } // sequência do especial rodando
   if (n.duck) { n.block = false; return; } // agachado esquivando: parado
   // de vez em quando agacha sozinho quando tá perto (esquiva aleatória)
   if (dist() <= rangeFor('strong') && Math.random() < dt * 0.12) {
@@ -795,26 +815,43 @@ $('test-special').onclick = () => { state.player.special = 100; updateSpecialBtn
 // ------------------------------------------------------------- desenho pixel art
 function px(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
 
-// ------------------------------------------------------------- arena azul
-// Fundo da luta: imagem que o Tahw mandou, recortada ABAIXO do HUD
-// desenhado nela (sem duplicar TAHW/CHAT/VS/ROUND). O chão do ringue da
-// imagem fica a ~77% da altura dela; alinhamos esse ponto com os pés
-// dos lutadores (floorY), em cover, sem distorcer. Se não carregar,
-// cai pro fundo desenhado (drawCrowd + drawRing).
-const arenaImg = new Image();
-let arenaReady = false;
-arenaImg.onload = () => { arenaReady = true; };
-arenaImg.src = 'img/arena.jpg';
-const ARENA_FLOOR = 0.77; // fração da imagem onde fica o meio do ringue azul
-function arenaLayout(floorY) {
-  if (!arenaReady || !arenaImg.naturalWidth) return null;
-  const scale = Math.max(W / arenaImg.naturalWidth, H / arenaImg.naturalHeight); // cover
-  const dw = arenaImg.naturalWidth * scale, dh = arenaImg.naturalHeight * scale;
-  return { dx: (W - dw) / 2, dy: floorY - ARENA_FLOOR * dh, dw, dh };
+// ------------------------------------------------------------- arenas
+// Quatro cenários que o Tahw mandou, recortados ABAIXO do HUD desenhado
+// nas imagens (sem duplicar TAHW/CHAT/VS/ROUND) e otimizados. A cada
+// round uma arena é SORTEADA, diferente da anterior (sem repetir a mesma
+// em sequência), com fade rápido na troca. O chão de cada imagem fica a
+// ~75-77% da altura dela; alinhamos esse ponto com os pés dos lutadores
+// (floorY), em cover, sem distorcer. Se a imagem não carregar, cai pro
+// fundo desenhado (drawCrowd + drawRing).
+const ARENAS = [
+  { id: 'azul', src: 'img/arena.jpg', floor: 0.77, effect: 'lights', bg: ['#0a1e5e', '#050a2e'] },
+  { id: 'por-do-sol', src: 'img/arena-por-do-sol.jpg', floor: 0.75, effect: 'dust', bg: ['#3b1054', '#7a2a12'] },
+  { id: 'noite', src: 'img/arena-noite.jpg', floor: 0.75, effect: 'fireflies', bg: ['#0b1038', '#05071f'] },
+  { id: 'mata', src: 'img/arena-mata.jpg', floor: 0.75, effect: 'leaves', bg: ['#0d4d7a', '#123d1e'] }
+];
+for (const a of ARENAS) {
+  a.img = new Image(); a.ready = false;
+  a.img.onload = () => { a.ready = true; };
+  a.img.src = a.src;
 }
-// Luzinhas amarelas na arquibancada (celulares da torcida): cada uma
-// acende DEVAGAR, fica um tempo e apaga devagar, em ritmo aleatório
-// próprio (fade senoidal suave) — torcida viva, sem piscar forte.
+const ARENA_FLOOR = 0.77; // fração da arena azul onde fica o meio do ringue
+// Sorteia a arena do round: aleatória, nunca a mesma do round anterior.
+function pickNextArena() {
+  let next = state.arenaIndex;
+  while (next === state.arenaIndex) next = Math.floor(Math.random() * ARENAS.length);
+  state.prevArenaIndex = state.arenaIndex;
+  state.arenaIndex = next;
+  state.arenaFadeStart = state.time; // fade rápido na troca de cenário
+}
+function arenaLayout(arena, floorY) {
+  if (!arena.ready || !arena.img.naturalWidth) return null;
+  const scale = Math.max(W / arena.img.naturalWidth, H / arena.img.naturalHeight); // cover
+  const dw = arena.img.naturalWidth * scale, dh = arena.img.naturalHeight * scale;
+  return { dx: (W - dw) / 2, dy: floorY - arena.floor * dh, dw, dh };
+}
+// Luzinhas amarelas na arquibancada da arena azul (celulares da torcida):
+// cada uma acende DEVAGAR, fica um tempo e apaga devagar, em ritmo
+// aleatório próprio (fade senoidal suave) — torcida viva, sem piscar forte.
 const crowdLights = (() => {
   let seed = 1234567;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
@@ -844,21 +881,83 @@ function drawCrowdLights(layout) {
     ctx.fillRect(x - r / 2, y - r / 2, r, r);
   }
 }
+// Efeitos de ambiente por arena, atrás dos lutadores e leves. O relógio é
+// state.time, então congelam no pause junto com o resto do jogo.
+const ambientParticles = (() => {
+  let seed = 987654321;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const list = [];
+  for (let i = 0; i < 44; i++) list.push({
+    x: rnd(), y: rnd(), speed: 0.5 + rnd(), phase: rnd() * Math.PI * 2,
+    size: 1.4 + rnd() * 2.4, sway: 6 + rnd() * 16
+  });
+  return list;
+})();
+function drawAmbient(effect, floorY) {
+  const t = state.time;
+  if (effect === 'dust') { // pôr do sol: poeira leve passando devagarzinho
+    for (const p of ambientParticles) {
+      const x = (((p.x + t * 0.008 * p.speed) % 1.05) - 0.025) * W + Math.sin(t * 0.4 + p.phase) * p.sway;
+      const y = floorY - (0.04 + p.y * 0.34) * H + Math.sin(t * 0.6 + p.phase * 2) * 5;
+      const alpha = 0.10 + 0.16 * (0.5 + 0.5 * Math.sin(t * 0.9 + p.phase));
+      ctx.fillStyle = 'rgba(255,214,150,' + alpha.toFixed(3) + ')';
+      ctx.fillRect(x, y, p.size, p.size);
+    }
+  } else if (effect === 'fireflies') { // noite: vagalumes voando aleatório
+    for (const p of ambientParticles.slice(0, 34)) {
+      const x = p.x * W + Math.sin(t * 0.35 * p.speed + p.phase) * 34 + Math.sin(t * 0.9 + p.phase * 3) * 10;
+      const y = floorY - (0.10 + p.y * 0.42) * H + Math.cos(t * 0.45 * p.speed + p.phase * 2) * 22;
+      const pulse = Math.pow(0.5 + 0.5 * Math.sin(t * (0.8 + p.speed * 0.5) + p.phase * 4), 3);
+      if (pulse < 0.04) continue;
+      const r = p.size * 0.9;
+      ctx.fillStyle = 'rgba(190,255,120,' + (pulse * 0.25).toFixed(3) + ')'; // halo
+      ctx.beginPath(); ctx.arc(x, y, r * 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(230,255,170,' + (0.25 + pulse * 0.75).toFixed(3) + ')'; // pontinho
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (effect === 'leaves') { // mata de dia: folhinhas caindo devagar
+    for (const p of ambientParticles.slice(0, 22)) {
+      const fall = (p.y + t * 0.016 * p.speed) % 1;
+      const x = p.x * W + Math.sin(t * 0.8 + p.phase) * p.sway;
+      const y = 110 + fall * Math.max(60, floorY - 110);
+      ctx.save(); ctx.translate(x, y); ctx.rotate(t * 0.7 * p.speed + p.phase);
+      ctx.fillStyle = 'rgba(102,187,106,0.75)';
+      ctx.fillRect(-p.size * 1.6, -p.size * 0.7, p.size * 3.2, p.size * 1.4);
+      ctx.restore();
+    }
+  }
+}
+function drawArenaImage(arena, floorY, alpha) {
+  const layout = arenaLayout(arena, floorY);
+  if (!layout) return false;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const prevSmooth = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = true; // foto/pixel art grande: suave, sem serrilhar
+  ctx.drawImage(arena.img, layout.dx, layout.dy, layout.dw, layout.dh);
+  ctx.imageSmoothingEnabled = prevSmooth;
+  ctx.restore();
+  return true;
+}
 function drawArena(floorY) {
-  const layout = arenaLayout(floorY);
-  if (!layout) { // fallback: fundo desenhado original
+  const arena = ARENAS[state.arenaIndex];
+  const fade = clamp((state.time - state.arenaFadeStart) / 0.6, 0, 1); // fade rápido na troca
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, arena.bg[0]); grad.addColorStop(1, arena.bg[1]);
+  ctx.fillStyle = grad; ctx.fillRect(-20, -20, W + 40, H + 40);
+  let drew = false;
+  if (fade < 1 && state.prevArenaIndex >= 0) drew = drawArenaImage(ARENAS[state.prevArenaIndex], floorY, 1);
+  drew = drawArenaImage(arena, floorY, fade) || drew;
+  if (!drew) { // fallback: fundo desenhado original
     drawCrowd(96, Math.max(90, floorY - H * 0.34 - 96));
     drawRing(floorY);
     return;
   }
-  const grad = ctx.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, '#0a1e5e'); grad.addColorStop(1, '#050a2e');
-  ctx.fillStyle = grad; ctx.fillRect(-20, -20, W + 40, H + 40);
-  const prevSmooth = ctx.imageSmoothingEnabled;
-  ctx.imageSmoothingEnabled = true; // foto/pixel art grande: suave, sem serrilhar
-  ctx.drawImage(arenaImg, layout.dx, layout.dy, layout.dw, layout.dh);
-  ctx.imageSmoothingEnabled = prevSmooth;
-  drawCrowdLights(layout); // atrás dos lutadores, nunca por cima deles
+  // efeito de ambiente da arena atual, atrás dos lutadores
+  if (arena.effect === 'lights') {
+    const layout = arenaLayout(arena, floorY);
+    if (layout) drawCrowdLights(layout);
+  } else drawAmbient(arena.effect, floorY);
 }
 function drawCrowd(top, height) {
   px(0, top, W, height, '#241243');
@@ -896,6 +995,7 @@ function fighterScale() { return Math.min(W / 340, H / 600); }
 const TAHW_SPRITE_NAMES = ['idle', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6',
   'punch1', 'punch2', 'block', 'hurt',
   'duck1', 'duck2', 'duck3', 'duck4', 'duck5', 'duck6', 'duck7', 'duck8', // agachamento: abaixando -> fundo -> levantando
+  'special1', 'special2', 'special3', 'special4', 'special5', 'special6', 'special7', 'special8', // especial: soco de fogo (384x256)
   'celeb1', 'celeb2', 'celeb3', 'celeb4', 'celeb5', // comemoração pulando alegre
   'lose1', 'lose2', 'lose3', 'lose4', 'lose5', 'lose6']; // derrota: cansado -> caído -> sentado triste
 const tahwSprites = {};
@@ -929,7 +1029,7 @@ function drawTahwSprite(f, floorY) {
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'chat';
   const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
   const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
-  const bob = defeated || roundLost ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
+  const bob = defeated || roundLost || f.specialT > 0 ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
     : celebrating ? -jump * 26 * s
     : f.duck || f.duckAnim > 0 ? 0 // agachando/levantando: pés plantados no chão
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
@@ -951,6 +1051,10 @@ function drawTahwSprite(f, floorY) {
     name = 'celeb' + seq[Math.floor((state.time - state.koAt) * 5) % seq.length];
   }
   else if (tired) name = 'hurt';
+  else if (f.specialT > 0) { // especial de fogo: sequência inteira, 8 frames
+    const prog = 1 - f.specialT / Math.max(0.01, f.specialDur);
+    name = 'special' + (1 + Math.min(7, Math.floor(prog * 8)));
+  }
   else if (f.punchT > 0) {
     const ext = Math.sin((0.28 - f.punchT) / 0.28 * Math.PI);
     name = ext > 0.5 || f.punchKind === 'special' ? 'punch2' : 'punch1';
@@ -989,17 +1093,18 @@ function drawTahwSprite(f, floorY) {
     ctx.fillStyle = 'rgba(0,230,118,' + pulse.toFixed(3) + ')';
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.2 * u, 15.8 * u, 0, 0, Math.PI * 2); ctx.fill();
   }
-  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 ? 1.06 : 1);
-  const destW = destH * 288 / 256;
+  const isSpecial = name.indexOf('special') === 0 && im.width > 288; // canvas largo: fogo tem espaço
+  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial ? 1.06 : 1);
+  const destW = destH * im.width / 256;
   const squash = tired && !defeated ? 0.92 : 1;
   const drawY = bob - destH * squash * 248 / 256;
   ctx.imageSmoothingEnabled = false; // pixel art nítida
-  if (f.hurtT > 0 && !f.block && !defeated && !roundLost && Math.floor(state.time * 18) % 2 === 0) {
+  if (f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
     ctx.filter = 'brightness(2.2) saturate(0.2)'; // piscada de dano
   }
-  ctx.drawImage(im, -11 * u, drawY, destW, destH * squash);
+  ctx.drawImage(im, (isSpecial ? -12.1 : -11) * u, drawY, destW, destH * squash);
   ctx.filter = 'none';
-  if (f.punchKind === 'special' && f.punchT > 0) { // rastro dourado do especial
+  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial) { // rastro dourado (só sem sprite de especial)
     px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
     px(18.6 * u, -22.5 * u + bob, 2.2 * u, 6.4 * u, 'rgba(255,213,79,0.9)');
   }
@@ -1020,6 +1125,7 @@ function drawTahwSprite(f, floorY) {
 // dele alcança o mesmo que o do Tahw.
 const CHAT_SPRITE_NAMES = ['idle', 'idle2', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5', 'walk6',
   'punch1', 'punch2', 'block', 'duck', 'hurt', 'down',
+  'special1', 'special2', 'special3', 'special4', 'special5', 'special6', 'special7', 'special8', 'special9', 'special10', // especial: energia azul (384x256)
   'celeb1', 'celeb2', 'celeb3', // vitória/comemoração
   'lose1', 'lose2', 'lose3', 'lose4', 'lose5']; // derrota: cansado -> joelhos -> caído -> sentado triste
 const chatSprites = {};
@@ -1042,7 +1148,7 @@ function drawChatSprite(f, floorY) {
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'tahw';
   const matchCeleb = celebrating && state.phase === 'ko' && state.matchOver;
   const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
-  const bob = defeated || roundLost || f.ko ? 0 : matchCeleb ? -jump * 10 * s
+  const bob = defeated || roundLost || f.ko || f.specialT > 0 ? 0 : matchCeleb ? -jump * 10 * s
     : celebrating ? -jump * 26 * s
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
   let name = 'idle';
@@ -1061,6 +1167,10 @@ function drawChatSprite(f, floorY) {
     name = 'celeb' + seq[Math.floor((state.time - state.koAt) * 5) % seq.length];
   }
   else if (tired) name = 'lose1';
+  else if (f.specialT > 0) { // especial de energia azul: sequência inteira, 10 frames
+    const prog = 1 - f.specialT / Math.max(0.01, f.specialDur);
+    name = 'special' + (1 + Math.min(9, Math.floor(prog * 10)));
+  }
   else if (f.punchT > 0) {
     const ext = Math.sin((0.28 - f.punchT) / 0.28 * Math.PI);
     name = ext > 0.5 || f.punchKind === 'special' ? 'punch2' : 'punch1';
@@ -1089,18 +1199,21 @@ function drawChatSprite(f, floorY) {
     ctx.fillStyle = 'rgba(255,61,0,' + pulse.toFixed(3) + ')';
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.fill();
   }
-  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 ? 1.06 : 1);
-  const destW = destH * 288 / 256;
+  const isSpecial = name.indexOf('special') === 0 && im.width > 288; // canvas largo: energia tem espaço
+  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial ? 1.06 : 1);
+  const destW = destH * im.width / 256;
   const drawY = bob - destH * 248 / 256;
   // avanço do murro (em coords espelhadas, +x = pra cima do Tahw na tela):
-  // luva esticada alcança ~14,8u (rápido) / ~17,6u (forte), igual ao Tahw
-  const lunge = f.punchT > 0 && name === 'punch2' ? 7.5 * u
+  // luva esticada alcança ~14,8u (rápido) / ~17,6u (forte), igual ao Tahw.
+  // No especial a luva já vem esticada com energia: sem avanço extra.
+  const lunge = isSpecial ? 0
+    : f.punchT > 0 && name === 'punch2' ? 7.5 * u
     : f.punchT > 0 && name === 'punch1' ? 4.7 * u : 0;
   ctx.imageSmoothingEnabled = false;
-  if (f.hurtT > 0 && !f.block && !defeated && !roundLost && Math.floor(state.time * 18) % 2 === 0) {
+  if (f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
     ctx.filter = 'brightness(2.2) saturate(0.2)';
   }
-  ctx.drawImage(im, -21.8 * u + lunge, drawY, destW, destH);
+  ctx.drawImage(im, (isSpecial ? -20.8 : -21.8) * u + lunge, drawY, destW, destH);
   ctx.filter = 'none';
   // windup do presente: luva piscando dourada = aviso pra defender/agachar
   if (!f.ko && state.time < state.npcWindupUntil && f.punchT <= 0 &&
@@ -1108,7 +1221,7 @@ function drawChatSprite(f, floorY) {
     ctx.fillStyle = 'rgba(255,213,79,0.85)';
     ctx.beginPath(); ctx.arc(11.5 * u, -20 * u + bob, 2.6 * u, 0, Math.PI * 2); ctx.fill();
   }
-  if (f.punchKind === 'special' && f.punchT > 0) {
+  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial) {
     px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
     px(18.6 * u, -22.5 * u + bob, 2.2 * u, 6.4 * u, 'rgba(255,213,79,0.9)');
   }
@@ -1437,6 +1550,7 @@ function frame(now) {
     p.cool = Math.max(0, p.cool - dt);
     for (const f of [p, n]) {
       f.punchT = Math.max(0, f.punchT - dt);
+      f.specialT = Math.max(0, f.specialT - dt); // sequência do especial
       f.hurtT = Math.max(0, f.hurtT - dt);
       if (f.ko) f.koT += dt;
     }
@@ -1447,14 +1561,14 @@ function frame(now) {
       state.bannerActive = false; $('banner').classList.add('hidden');
     }
     if (state.phase === 'fight') {
-      p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko; // agachado desvia, mas não anda nem soca
+      p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0; // agachado desvia, mas não anda nem soca
       // progresso da animação de agachamento: ~0,22s pra descer/levantar
       p.duckAnim = clamp(p.duckAnim + (p.duck ? dt : -dt) / 0.22, 0, 1);
-      p.block = input.block && !p.duck;
+      p.block = input.block && !p.duck && p.specialT <= 0;
       n.duck = state.time < n.duckUntil && !n.ko;
       // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
       const move = toFrac(state.time < state.playerFastUntil ? 22.7 : 15) * dt;
-      if (!p.block && !p.duck) {
+      if (!p.block && !p.duck && p.specialT <= 0) { // parado durante a sequência do especial
         if (input.left) p.x -= move;
         if (input.right) p.x += move;
       }
