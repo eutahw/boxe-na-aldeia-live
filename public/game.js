@@ -31,8 +31,10 @@
  * Especial com animação própria dos dois (soco de fogo do Tahw, soco de
  * energia azul do Chat): só dispara com a barrinha cheia, sequência
  * inteira prepara -> soco -> guarda, impacto no frame do golpe.
- * Curtidas por pessoa: com 10+ curtidas na partida, entra na torcida atrás do Tahw (foto,
- * nome e total dela); a cada 100 curtidas da MESMA pessoa ela aparece
+ * Curtidas por pessoa: com 10+ curtidas na partida, entra na arquibancada
+ * (fileira fixa de até 10, um do lado do outro, paradinhos, sem misturar
+ * com os presenteadores atrás dos lutadores); a cada 100 curtidas da
+ * MESMA pessoa ela aparece
  * grandão na tela e o especial do Tahw sobe um pedaço grande. No fim da
  * partida, ranking ❤️ Quem mais curtiu (top 5).
  * Capivara (30) cura grande E ativa o MODO SUPER do Tahw (aura vermelha
@@ -699,6 +701,14 @@ function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({ '&':
 
 const LIKE_FAN_MIN = 10; // só aparece na torcida com 10+ curtidas na partida (antes só conta); entrou, fica a partida inteira
 const LIKE_MILESTONE_CAP = 3; // teto de marcos 100x por pessoa por round (anti-spam)
+// Arquibancada da torcida de curtidas — posição fácil de ajustar quando
+// ele montar arenas novas com lugar próprio pra torcida:
+const LIKE_FANS_MAX = 10;          // público máximo na arquibancada
+const LIKE_FANS_Y_RATIO = 0.42;    // centro da fileira, em fração da altura até o chão (floorY)
+const LIKE_FANS_MIN_Y = 178;       // nunca sobe pra cima do HUD (barras/curtidas)
+const LIKE_FANS_WIDTH_RATIO = 0.96; // largura que a fileira pode ocupar da tela
+const LIKE_FANS_SPACING_MAX = 96;  // distância máxima entre uma pessoa e outra (px)
+const LIKE_FANS_SWAY_PX = 1;       // balanço leve, paradinhos (sem pular)
 function addLikes(ev) {
   const count = Math.max(0, Math.min(10000, Number((ev && ev.count) != null ? ev.count : ev) || 0));
   if (!count) return;
@@ -1673,34 +1683,53 @@ function drawFace(floorY, fighter, face) {
   drawAvatarCircle(fighter.x * W + (isPlayer ? 5 * u : -5 * u),
     floorY - 21 * u + bob, 3.6 * u, face, '#ffd54f');
 }
-// Torcida de curtidas: fileira própria ATRÁS do Tahw (acima das fotinhas
-// de presente, sem misturar), foto circular pequena pulando com nomezinho
-// e total de curtidas da pessoa. Só entra com LIKE_FAN_MIN (10) curtidas
-// na partida — antes disso conta, mas não mostra. Entrou, fica a partida
-// inteira (do 1º ao último round, inclusive entre rounds), sem sumir por
-// parar de curtir; só sai quando a partida acaba/nova partida zera.
-// Mostra no máximo 6: maior total primeiro, desempate pela mais recente.
+// Torcida de curtidas na ARQUIBANCADA: fileira fixa acima/atrás do
+// ringue, um do lado do outro, paradinhos (só balanço leve) — longe do
+// Tahw pra não misturar com os presenteadores, que continuam atrás de
+// cada lutador. Só entra com LIKE_FAN_MIN (10) curtidas na partida —
+// antes disso conta, mas não mostra. Entrou, fica a partida inteira
+// (do 1º ao último round, inclusive entre rounds), sem sumir por parar
+// de curtir; só sai quando a partida acaba/nova partida zera. Mostra no
+// máximo LIKE_FANS_MAX (10): maior total primeiro, desempate recente.
+// Posição/largura nas constantes LIKE_FANS_* (perto de LIKE_FAN_MIN),
+// pra ajustar quando as arenas novas tiverem lugar pra torcida.
 function drawLikeFans(floorY) {
   if (state.phase !== 'fight' && state.phase !== 'ko') return;
   const active = Object.values(state.likers)
     .filter(l => l.total >= LIKE_FAN_MIN)
-    .sort((a, b) => (b.total - a.total) || (b.lastLikeAt - a.lastLikeAt)).slice(0, 6);
+    .sort((a, b) => (b.total - a.total) || (b.lastLikeAt - a.lastLikeAt)).slice(0, LIKE_FANS_MAX);
   if (!active.length) return;
-  const s = fighterScale(), u = 6 * s;
-  const baseX = state.player.x * W;
-  const r = Math.max(11, 1.9 * u);
+  const spacing = Math.min(W * LIKE_FANS_WIDTH_RATIO / LIKE_FANS_MAX, LIKE_FANS_SPACING_MAX);
+  const r = clamp(spacing * 0.34, 10, 24);
+  const cy = Math.max(floorY * LIKE_FANS_Y_RATIO, LIKE_FANS_MIN_Y);
+  const startX = W / 2 - (active.length - 1) * spacing / 2; // fileira centralizada
+  // faixa da arquibancada atrás da fileira (bancada), sem cobrir o HUD
+  ctx.save();
+  ctx.fillStyle = 'rgba(16,8,40,0.45)';
+  const bandW = Math.min(W * LIKE_FANS_WIDTH_RATIO + 16, active.length * spacing + 28);
+  const bandY = cy - r - 8, bandH = r * 2 + 42;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(W / 2 - bandW / 2, bandY, bandW, bandH, 14);
+  else ctx.rect(W / 2 - bandW / 2, bandY, bandW, bandH);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(236,64,122,0.55)';
+  ctx.fillRect(W / 2 - bandW / 2, cy + r + 4, bandW, 3); // beirada da bancada
+  ctx.restore();
+  const nameChars = Math.max(4, Math.floor(spacing / 7));
   active.forEach((liker, i) => {
-    const col = i % 3, row = Math.floor(i / 3); // 2 fileiras de 3, atrás do Tahw
-    const fx = clamp(baseX - (15.5 - col * 5.4) * u, r + 3, W - r - 3);
-    const fy = floorY - (27.5 - row * 6.4) * u + Math.sin(state.time * 5.5 + i * 1.7) * 0.55 * u; // pulando na torcida
+    const fx = startX + i * spacing;
+    const fy = cy + Math.sin(state.time * 1.6 + i * 1.3) * LIKE_FANS_SWAY_PX; // paradinho, balanço leve
     drawAvatarCircle(fx, fy, r, liker, '#ec407a', 1);
     ctx.save();
     ctx.textAlign = 'center';
-    ctx.font = '800 ' + Math.round(clamp(W * 0.026, 10, 13)) + 'px Arial';
+    ctx.font = '800 ' + Math.round(clamp(spacing * 0.26, 9, 12)) + 'px Arial';
     ctx.fillStyle = '#f8bbd0'; ctx.strokeStyle = '#000'; ctx.lineWidth = 3;
-    const label = (liker.from.length > 10 ? liker.from.slice(0, 9) + '…' : liker.from) + ' ❤️' + liker.total;
-    ctx.strokeText(label, fx, fy + r + 13);
-    ctx.fillText(label, fx, fy + r + 13);
+    const name = liker.from.length > nameChars ? liker.from.slice(0, nameChars - 1) + '…' : liker.from;
+    ctx.strokeText(name, fx, fy + r + 16);
+    ctx.fillText(name, fx, fy + r + 16);
+    const total = '❤️' + liker.total;
+    ctx.strokeText(total, fx, fy + r + 29);
+    ctx.fillText(total, fx, fy + r + 29);
     ctx.restore();
   });
 }
@@ -1739,7 +1768,7 @@ function draw() {
   // pés no meio do ringue azul, acima dos botões arcade (112px embaixo)
   const floorY = Math.max(200, Math.min(H * 0.74, H - 150));
   drawArena(floorY);
-  drawLikeFans(floorY); // torcida de curtidas atrás do Tahw (fileira própria)
+  drawLikeFans(floorY); // torcida de curtidas na arquibancada (fileira fixa)
   drawFans(floorY, state.player, state.playerFans, true); // torcida do Tahw atrás dele
   drawFans(floorY, state.npc, state.npcFans, false); // torcida do Chat atrás dele
   drawFighter(state.player, floorY, true);
