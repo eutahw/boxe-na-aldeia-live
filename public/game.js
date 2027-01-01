@@ -120,7 +120,7 @@ const state = {
   likeCelebration: null, likeCelebrationQueue: [], // marco de 100x da mesma pessoa, um por vez
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
   endCardAt: Infinity, // quando o cartão de fim entra (depois da animação dos personagens)
-  celebStyle: 'pulando', // comemoração final do Tahw sorteada: pulando | arara | trono (super mantém a dele)
+  celebStyle: 'pulando', // comemoração final do Tahw sorteada: pulando | arara | trono | selfie (super mantém a dele)
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0'
@@ -470,9 +470,10 @@ function endRound(winner, reason) {
       state.player.celebrateUntil = state.npc.celebrateUntil = Infinity;
     }
     // Comemorações finais do Tahw ALEATÓRIAS: pulando (atual), virando
-    // arara ou invocando o trono dourado. No MODO SUPER, mantém a do super.
+    // arara, invocando o trono dourado ou tirando selfie. No MODO SUPER,
+    // mantém a do super.
     state.celebStyle = champF === state.player && !state.playerSuper
-      ? ['pulando', 'arara', 'trono'][Math.floor(Math.random() * 3)] : 'pulando';
+      ? ['pulando', 'arara', 'trono', 'selfie'][Math.floor(Math.random() * 4)] : 'pulando';
     if (state.celebStyle === 'arara') { // explosão de chamas + voo da arara
       schedule(1.3, () => { noise(0.55, 0.22, 600); tone(180, 0.5, 'sawtooth', 0.10, 720); crowdShout(0.9); });
       schedule(2.6, () => { noise(0.8, 0.10, 1800); tone(880, 0.35, 'sine', 0.06, 1320); }); // asas/vento
@@ -481,6 +482,12 @@ function endRound(winner, reason) {
       schedule(1.6, () => { noise(0.7, 0.16, 300); tone(90, 0.6, 'sine', 0.18, 45); }); // estrondo do trono
       schedule(2.4, () => { tone(1046, 0.18, 'sine', 0.07); tone(1318, 0.22, 'sine', 0.07, null, 0.14); }); // brilho dourado
       schedule(4.6, () => crowdShout(0.9)); // apontando/debochando
+    } else if (state.celebStyle === 'selfie') { // tira as luvas e tira selfie
+      schedule(1.4, () => sfx.whiff()); // luva voando
+      const click = () => { noise(0.045, 0.14, 3200); noise(0.04, 0.10, 2600, 0.07); }; // clique de foto
+      schedule(3.0, click); // joinha pra câmera
+      schedule(3.5, click); // paz e amor
+      schedule(4.7, () => { click(); crowdShout(0.8); }); // celular pro alto
     }
     spawnConfetti(170);
     crowdExcite(1);
@@ -515,8 +522,8 @@ function endRound(winner, reason) {
   // a tela só dos personagens até lá. Entre rounds continua 1,6s.
   // Amarrado ao relógio do jogo (state.time): pausar congela a espera junto.
   $('ko-screen').classList.add('hidden');
-  // arara/trono: sequência inteira antes do cartão, espera um tiquinho mais
-  const celebWait = state.celebStyle === 'arara' || state.celebStyle === 'trono' ? 6.4 : 6;
+  // arara/trono/selfie: sequência inteira antes do cartão, espera um tiquinho mais
+  const celebWait = state.celebStyle === 'arara' || state.celebStyle === 'trono' || state.celebStyle === 'selfie' ? 6.4 : 6;
   state.endCardAt = state.time + (state.matchOver ? celebWait : 1.6);
 }
 function startRound() {
@@ -1289,21 +1296,25 @@ function tahwSuperSprite(name) {
 // Comemorações finais novas (folhas de fundo branco que ele mandou,
 // recortadas sem franja branca/clara — conferido em fundo escuro e claro,
 // bolsões brancos entre pernas removidos): ARARA (agacha, pula, explode em
-// chamas, vira arara vermelha/azul e voa embora deixando penas) e TRONO
-// (agacha, comemora, invoca trono dourado e senta debochando/apontando).
+// chamas, vira arara vermelha/azul e voa embora deixando penas), TRONO
+// (agacha, comemora, invoca trono dourado e senta debochando/apontando) e
+// SELFIE (tira as luvas, pega o celular, tira selfie fazendo joinha/paz e
+// amor e sai andando olhando o celular).
 // Canvas 448x384, pés em y=374, âncora no centro horizontal do canvas.
-const TAHW_CELEB_SPRITES = { arara: {}, trono: {} };
-for (const style of ['arara', 'trono']) {
+const TAHW_CELEB_SPRITES = { arara: {}, trono: {}, selfie: {} };
+for (const style of ['arara', 'trono', 'selfie']) {
   for (let i = 1; i <= 16; i++) {
     const im = new Image();
     im.src = 'img/tahw-celeb-' + style + i + '.png';
     TAHW_CELEB_SPRITES[style][i] = im;
   }
 }
-// duração de cada frame da sequência (arara ~5,6s, trono ~6,2s; cartão aos 6,4s)
+// duração de cada frame da sequência (arara ~5,6s, trono ~6,2s, selfie
+// ~6,2s; cartão aos 6,4s)
 const CELEB_TIMELINE = {
   arara: [0.35, 0.30, 0.28, 0.35, 0.40, 0.35, 0.40, 0.45, 0.38, 0.38, 0.38, 0.42, 0.38, 0.38, 0.42, 99],
-  trono: [0.34, 0.30, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.38, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.50]
+  trono: [0.34, 0.30, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.38, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.50],
+  selfie: [0.34, 0.30, 0.34, 0.36, 0.38, 0.42, 0.38, 0.38, 0.42, 0.42, 0.38, 0.42, 0.38, 0.38, 0.42, 0.50]
 };
 function tahwCelebFrame(style, t) { // frame 1..16 da comemoração sorteada
   const tl = CELEB_TIMELINE[style]; if (!tl) return null;
@@ -1313,7 +1324,7 @@ function tahwCelebFrame(style, t) { // frame 1..16 da comemoração sorteada
     const seq = [14, 15, 16, 15];
     return seq[Math.floor((t - acc) / 0.55) % seq.length];
   }
-  return 16; // arara já voou: penas/poeira seguram até o cartão
+  return 16; // arara já voou (penas/poeira) / selfie saiu andando: segura até o cartão
 }
 function tahwCelebSprite(style, t) {
   const n = tahwCelebFrame(style, t); if (!n) return null;
@@ -1340,7 +1351,7 @@ function drawTahwSprite(f, floorY) {
   // perdeu o round (sem acabar a partida): cai no chão e levanta pro próximo
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'chat';
   const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
-  // comemoração sorteada (arara/trono); no super, a comemoração é a do super
+  // comemoração sorteada (arara/trono/selfie); no super, a comemoração é a do super
   const celebIm = matchCeleb && !state.playerSuper && state.celebStyle !== 'pulando'
     ? tahwCelebSprite(state.celebStyle, state.time - state.koAt) : null;
   const jump = celebrating && !celebIm ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
@@ -1441,7 +1452,7 @@ function drawTahwSprite(f, floorY) {
   const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm ? 1.06 : 1);
   const destW = destH * im.width / 256;
   const squash = tired && !defeated && !superIm && !celebIm ? 0.92 : 1;
-  // super: canvas 448x320, pés em y=310; arara/trono: 448x384, pés em y=374;
+  // super: canvas 448x320, pés em y=310; arara/trono/selfie: 448x384, pés em y=374;
   // os dois com âncora no centro horizontal do canvas
   const drawY = bob - destH * (celebIm ? 374 / 256 : superIm ? 310 / 256 : squash * 248 / 256);
   const drawX = celebIm || superIm ? -(im.width / 2) * (31 / 256) * u : (isSpecial ? -12.1 : -11) * u;
