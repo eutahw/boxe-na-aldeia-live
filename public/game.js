@@ -120,6 +120,7 @@ const state = {
   likeCelebration: null, likeCelebrationQueue: [], // marco de 100x da mesma pessoa, um por vez
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
   endCardAt: Infinity, // quando o cartão de fim entra (depois da animação dos personagens)
+  celebStyle: 'pulando', // comemoração final do Tahw sorteada: pulando | arara | trono (super mantém a dele)
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0'
@@ -468,6 +469,19 @@ function endRound(winner, reason) {
     } else { // empate: os dois pulam de boa
       state.player.celebrateUntil = state.npc.celebrateUntil = Infinity;
     }
+    // Comemorações finais do Tahw ALEATÓRIAS: pulando (atual), virando
+    // arara ou invocando o trono dourado. No MODO SUPER, mantém a do super.
+    state.celebStyle = champF === state.player && !state.playerSuper
+      ? ['pulando', 'arara', 'trono'][Math.floor(Math.random() * 3)] : 'pulando';
+    if (state.celebStyle === 'arara') { // explosão de chamas + voo da arara
+      schedule(1.3, () => { noise(0.55, 0.22, 600); tone(180, 0.5, 'sawtooth', 0.10, 720); crowdShout(0.9); });
+      schedule(2.6, () => { noise(0.8, 0.10, 1800); tone(880, 0.35, 'sine', 0.06, 1320); }); // asas/vento
+      schedule(4.2, () => crowdShout(0.7));
+    } else if (state.celebStyle === 'trono') { // trono surgindo + deboche
+      schedule(1.6, () => { noise(0.7, 0.16, 300); tone(90, 0.6, 'sine', 0.18, 45); }); // estrondo do trono
+      schedule(2.4, () => { tone(1046, 0.18, 'sine', 0.07); tone(1318, 0.22, 'sine', 0.07, null, 0.14); }); // brilho dourado
+      schedule(4.6, () => crowdShout(0.9)); // apontando/debochando
+    }
     spawnConfetti(170);
     crowdExcite(1);
     for (const t of [0.9, 2.2, 3.6, 4.9, 6.4, 8.0]) schedule(t, () => { crowdExcite(0.8); crowdShout(1); });
@@ -501,11 +515,13 @@ function endRound(winner, reason) {
   // a tela só dos personagens até lá. Entre rounds continua 1,6s.
   // Amarrado ao relógio do jogo (state.time): pausar congela a espera junto.
   $('ko-screen').classList.add('hidden');
-  state.endCardAt = state.time + (state.matchOver ? 6 : 1.6);
+  // arara/trono: sequência inteira antes do cartão, espera um tiquinho mais
+  const celebWait = state.celebStyle === 'arara' || state.celebStyle === 'trono' ? 6.4 : 6;
+  state.endCardAt = state.time + (state.matchOver ? celebWait : 1.6);
 }
 function startRound() {
   for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
-  state.roundWinner = null;
+  state.roundWinner = null; state.celebStyle = 'pulando';
   state.confetti = [];
   // largada frente a frente, um pouco fora do alcance: precisam avançar
   const startDist = clamp(rangeFor('strong') * 1.35, minGap() * 1.15, 0.52);
@@ -923,11 +939,53 @@ window.addEventListener('keyup', (e) => {
   if (e.key.toLowerCase() === 'l') { clearTimeout(cBlockTimer); input.block = false; const cHeld = performance.now() - cDownAt; cDownAt = 0; if (state.player.special >= 100 && cHeld < 200) playerPunch('special'); }
 });
 
-// controle Bluetooth estilo PlayStation, sem guia na tela
+// controle Bluetooth estilo PlayStation, sem guia na tela.
+// Com controle conectado os botões arcade da tela somem sozinhos (ele
+// joga no controle); desconectou, voltam. O 🎮 da lateral alterna na
+// mão, e conectar/desconectar volta pro automático. Pause, som, tela
+// cheia e PRÓXIMA LUTA nunca somem.
+let gamepadConnected = false;
+let arcadeOverride = null; // null = automático; true/false = escolha dele no 🎮
+function arcadeVisible() { return arcadeOverride !== null ? arcadeOverride : !gamepadConnected; }
+function updateArcadeVisibility() {
+  const visible = arcadeVisible();
+  $('app').classList.toggle('arcade-hidden', !visible);
+  const toggle = $('arcade-toggle');
+  toggle.classList.toggle('on', gamepadConnected);
+  toggle.title = visible ? 'Esconder botões da tela' : 'Mostrar botões da tela';
+  if (!visible) { // nada de dedo "preso" num botão que sumiu
+    if (!keys['arrowleft']) input.left = false;
+    if (!keys['arrowright']) input.right = false;
+    btnDuck = false;
+    clearTimeout(cBlockTimer); cDownAt = 0;
+    if (!keys['l'] && !padPrev.triangle) input.block = false;
+  }
+}
+function setGamepadConnected(connected) {
+  if (connected === gamepadConnected) return;
+  gamepadConnected = connected;
+  arcadeOverride = null; // conectou/desconectou: volta pro automático
+  if (!connected) { // solta o que o controle tava segurando
+    input.duck = !!keys['arrowdown'];
+    if (!keys['arrowleft']) input.left = false;
+    if (!keys['arrowright']) input.right = false;
+    if (!keys['l'] && cDownAt === 0) input.block = false;
+    for (const k of Object.keys(padPrev)) delete padPrev[k];
+  }
+  updateArcadeVisibility();
+  showToast(connected ? '🎮 Controle conectado — botões escondidos' : '🎮 Controle desconectado');
+}
+$('arcade-toggle').onclick = () => { arcadeOverride = !arcadeVisible(); updateArcadeVisibility(); };
+window.addEventListener('gamepadconnected', () => setGamepadConnected(true));
+window.addEventListener('gamepaddisconnected', () => {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  if (![...pads].some(p => p && p.connected !== false)) setGamepadConnected(false);
+});
 const padPrev = {};
 function pollGamepad() {
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-  const gp = [...pads].find(Boolean);
+  const gp = [...pads].find(p => p && p.connected !== false);
+  setGamepadConnected(!!gp); // cobre controle já conectado ao abrir a página
   if (!gp) return;
   const pressed = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
   const edge = (name, now, fn) => { if (now && !padPrev[name]) fn(); padPrev[name] = now; };
@@ -937,6 +995,7 @@ function pollGamepad() {
   edge('x', pressed(0), () => { if (state.phase === 'ko' && state.matchOver) startNextMatch(); });
   input.duck = pressed(0) || pressed(13) || (gp.axes[1] || 0) > 0.5 || keys['arrowdown']; // X / D-pad ↓ / analógico ↓
   edge('circle', pressed(1), () => playerPunch('strong')); // círculo vermelho: soco forte
+  edge('shoulders', pressed(4) || pressed(5), () => playerPunch('fast')); // L1/R1: soco rápido (o A some da tela com controle)
   // triângulo: segurar defende sempre; toque rápido com barra cheia = especial
   if (pressed(3) && !padPrev.triangle) padPrev.triangleAt = performance.now();
   if (!pressed(3) && padPrev.triangle && state.player.special >= 100 &&
@@ -1227,6 +1286,40 @@ function tahwSuperSprite(name) {
   const im = tahwSuperSprites[name];
   return im && im.complete && im.naturalWidth ? im : null;
 }
+// Comemorações finais novas (folhas de fundo branco que ele mandou,
+// recortadas sem franja branca/clara — conferido em fundo escuro e claro,
+// bolsões brancos entre pernas removidos): ARARA (agacha, pula, explode em
+// chamas, vira arara vermelha/azul e voa embora deixando penas) e TRONO
+// (agacha, comemora, invoca trono dourado e senta debochando/apontando).
+// Canvas 448x384, pés em y=374, âncora no centro horizontal do canvas.
+const TAHW_CELEB_SPRITES = { arara: {}, trono: {} };
+for (const style of ['arara', 'trono']) {
+  for (let i = 1; i <= 16; i++) {
+    const im = new Image();
+    im.src = 'img/tahw-celeb-' + style + i + '.png';
+    TAHW_CELEB_SPRITES[style][i] = im;
+  }
+}
+// duração de cada frame da sequência (arara ~5,6s, trono ~6,2s; cartão aos 6,4s)
+const CELEB_TIMELINE = {
+  arara: [0.35, 0.30, 0.28, 0.35, 0.40, 0.35, 0.40, 0.45, 0.38, 0.38, 0.38, 0.42, 0.38, 0.38, 0.42, 99],
+  trono: [0.34, 0.30, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.38, 0.34, 0.38, 0.38, 0.38, 0.42, 0.42, 0.50]
+};
+function tahwCelebFrame(style, t) { // frame 1..16 da comemoração sorteada
+  const tl = CELEB_TIMELINE[style]; if (!tl) return null;
+  let acc = 0;
+  for (let i = 0; i < tl.length; i++) { acc += tl[i]; if (t < acc) return i + 1; }
+  if (style === 'trono') { // sentado no trono, apontando/debochando em loop
+    const seq = [14, 15, 16, 15];
+    return seq[Math.floor((t - acc) / 0.55) % seq.length];
+  }
+  return 16; // arara já voou: penas/poeira seguram até o cartão
+}
+function tahwCelebSprite(style, t) {
+  const n = tahwCelebFrame(style, t); if (!n) return null;
+  const im = TAHW_CELEB_SPRITES[style][n];
+  return im && im.complete && im.naturalWidth ? im : null;
+}
 // Animação de agachamento dele: duckAnim vai de 0 (de pé) a 1 (agachado
 // fundo). Segurando, desce duck1->duck5 e segura no fundo; soltou,
 // levanta duck6->duck8 e volta pra guarda. A esquiva vale enquanto
@@ -1247,8 +1340,11 @@ function drawTahwSprite(f, floorY) {
   // perdeu o round (sem acabar a partida): cai no chão e levanta pro próximo
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'chat';
   const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
-  const jump = celebrating ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
-  const bob = defeated || roundLost || f.specialT > 0 || playerTransforming() ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
+  // comemoração sorteada (arara/trono); no super, a comemoração é a do super
+  const celebIm = matchCeleb && !state.playerSuper && state.celebStyle !== 'pulando'
+    ? tahwCelebSprite(state.celebStyle, state.time - state.koAt) : null;
+  const jump = celebrating && !celebIm ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
+  const bob = defeated || roundLost || f.specialT > 0 || playerTransforming() || celebIm ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
     : celebrating ? -jump * 26 * s
     : f.duck || f.duckAnim > 0 ? 0 // agachando/levantando: pés plantados no chão
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
@@ -1315,7 +1411,7 @@ function drawTahwSprite(f, floorY) {
     else sname = Math.floor(state.time * 2.2) % 2 ? 'idle2' : 'idle'; // guarda com aura pulsando
     superIm = tahwSuperSprite(sname); // sem sprite, volta o Tahw normal
   }
-  const im = superIm || tahwSprite(name) || idle;
+  const im = celebIm || superIm || tahwSprite(name) || idle;
   ctx.save();
   ctx.translate(f.x * W, floorY);
   // sombra no chão (encolhe quando ele pula comemorando)
@@ -1326,7 +1422,7 @@ function drawTahwSprite(f, floorY) {
   if (f.ko && !defeated && !roundLost) { // caído pra trás (frames lose cuidam da queda)
     const fall = Math.min(1, f.koT * 2.2);
     ctx.rotate(-f.dir * fall * Math.PI / 2 * 0.92);
-  } else if (celebrating) {
+  } else if (celebrating && !celebIm) {
     ctx.rotate(Math.sin((state.time - state.koAt) * 6.2) * 0.045);
   }
   // escudo da Bengala Doce / aura de rápido, ao redor do sprite
@@ -1336,25 +1432,26 @@ function drawTahwSprite(f, floorY) {
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(129,212,250,0.9)'; ctx.lineWidth = Math.max(2, 0.5 * u);
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.stroke();
-  } else if (!f.ko && !superIm && state.time < state.playerFastUntil) { // aura do super já vem no sprite
+  } else if (!f.ko && !superIm && !celebIm && state.time < state.playerFastUntil) { // aura do super já vem no sprite
     const pulse = 0.13 + Math.sin(state.time * 10) * 0.05;
     ctx.fillStyle = 'rgba(0,230,118,' + pulse.toFixed(3) + ')';
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.2 * u, 15.8 * u, 0, 0, Math.PI * 2); ctx.fill();
   }
-  const isSpecial = name.indexOf('special') === 0 && im.width > 288; // canvas largo: fogo tem espaço
-  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm ? 1.06 : 1);
+  const isSpecial = !celebIm && name.indexOf('special') === 0 && im.width > 288; // canvas largo: fogo tem espaço
+  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm ? 1.06 : 1);
   const destW = destH * im.width / 256;
-  const squash = tired && !defeated && !superIm ? 0.92 : 1;
-  // super: canvas 448x320, pés em y=310, âncora no centro do canvas
-  const drawY = bob - destH * (superIm ? 310 / 256 : squash * 248 / 256);
-  const drawX = superIm ? -(im.width / 2) * (31 / 256) * u : (isSpecial ? -12.1 : -11) * u;
+  const squash = tired && !defeated && !superIm && !celebIm ? 0.92 : 1;
+  // super: canvas 448x320, pés em y=310; arara/trono: 448x384, pés em y=374;
+  // os dois com âncora no centro horizontal do canvas
+  const drawY = bob - destH * (celebIm ? 374 / 256 : superIm ? 310 / 256 : squash * 248 / 256);
+  const drawX = celebIm || superIm ? -(im.width / 2) * (31 / 256) * u : (isSpecial ? -12.1 : -11) * u;
   ctx.imageSmoothingEnabled = false; // pixel art nítida
-  if (!superIm && f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
+  if (!superIm && !celebIm && f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
     ctx.filter = 'brightness(2.2) saturate(0.2)'; // piscada de dano
   }
-  ctx.drawImage(im, drawX, drawY, destW, destH * (superIm ? im.height / 256 : squash));
+  ctx.drawImage(im, drawX, drawY, destW, destH * (celebIm || superIm ? im.height / 256 : squash));
   ctx.filter = 'none';
-  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm) { // rastro dourado (só sem sprite de especial)
+  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm) { // rastro dourado (só sem sprite de especial)
     px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
     px(18.6 * u, -22.5 * u + bob, 2.2 * u, 6.4 * u, 'rgba(255,213,79,0.9)');
   }
@@ -1698,7 +1795,7 @@ function drawHud() {
   }
 }
 function drawLegendSide(entries, x, boxW) {
-  const arcadeH = 112;
+  const arcadeH = arcadeVisible() ? 112 : 6; // sem botões na tela, a legenda desce pro cantinho
   const lineH = 19, lines = 3;
   const y = H - arcadeH - lines * lineH - 14;
   ctx.fillStyle = 'rgba(10,6,30,0.55)';
