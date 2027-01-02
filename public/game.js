@@ -29,7 +29,9 @@
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
  * e a próxima luta só começa quando o Tahw apertar o botão — no AUTO,
  * recomeça sozinha depois do cartão/ranking.
- * Torcida ambiente sobe com os golpes. Sete arenas de fundo (azul neon,
+ * Torcida ambiente sobe com os golpes. Música "Aura de Combate" dele
+ * baixa e em loop durante a luta (fade, ducking nos golpes), só depois
+ * do LUTAR, respeitando som/pause. Sete arenas de fundo (azul neon,
  * aldeia no pôr do sol, noite de lua cheia, mata de dia, galpão urbano,
  * templo de pedra e subaquática; imagens dele), sorteadas a cada round
  * sem repetir a mesma em sequência, cada uma com seu efeito de ambiente
@@ -210,6 +212,45 @@ function audio() {
   return AC;
 }
 function out() { return masterGain || AC.destination; }
+// Música de fundo que o Tahw mandou ("Aura de Combate", otimizada em
+// public/audio/): toca BAIXA e em loop durante a luta, com fade de
+// entrada/saída, pra dar emoção sem cobrir murro, especial e torcida —
+// esses continuam por cima e ainda "abaixam" a música por um instante
+// (ducking) quando acontecem. Só começa depois do LUTAR (interação, como
+// o navegador exige) e respeita botão de som, pause e troca de app.
+const MUSIC_SRC = 'audio/aura-de-combate.mp3';
+const MUSIC_VOLUME = 0.14; // bem abaixo dos efeitos (murro ~0.25, torcida até ~0.37)
+const MUSIC_DUCK_VOLUME = 0.07; // metade quando murro/especial/torcida gritam
+let music = null, musicWanted = false, musicDuckUntil = 0;
+function ensureMusic() {
+  if (music) return music;
+  try {
+    music = new Audio(MUSIC_SRC);
+    music.loop = true; // loop a luta inteira (e a noite toda no AUTO)
+    music.preload = 'auto';
+    music.volume = 0; // entra com fade, nunca de supetão
+  } catch (e) { music = null; }
+  return music;
+}
+const musicShouldPlay = () => musicWanted && state.sound && !state.paused &&
+  state.phase !== 'menu' && !document.hidden;
+function syncMusic() {
+  if (!musicShouldPlay()) return; // fade-out + pause ficam no updateMusicVolume
+  const m = ensureMusic(); if (!m) return;
+  if (m.paused) { const p = m.play(); if (p && p.catch) p.catch(() => {}); }
+}
+function startMusic() { musicWanted = true; syncMusic(); } // chamado no LUTAR/PRÓXIMA LUTA
+function duckMusic(ms) { musicDuckUntil = Math.max(musicDuckUntil, performance.now() + (ms || 400)); }
+// Fade suave no relógio do frame (~0,9s até o volume alvo); pausar ou
+// desligar o som baixa até zero e só então pausa o arquivo.
+function updateMusicVolume(dt) {
+  if (!music) return;
+  const target = musicShouldPlay()
+    ? (performance.now() < musicDuckUntil ? MUSIC_DUCK_VOLUME : MUSIC_VOLUME) : 0;
+  const step = (MUSIC_VOLUME / 0.9) * dt;
+  music.volume = clamp(music.volume + clamp(target - music.volume, -step, step), 0, 1);
+  if (target === 0 && music.volume <= 0.001 && !music.paused) music.pause();
+}
 // Torcida de estádio em loop: ruído filtrado (murmúrio de multidão) com
 // volume seguindo state.crowdHeat, que sobe a cada golpe e decai sozinho.
 function startCrowd() {
@@ -275,6 +316,7 @@ function crowdWaveTick() {
 // Grito da torcida: rajada de ruído agudo + assobios, força conforme o golpe.
 function crowdShout(intensity) {
   if (!state.sound) return; const ac = audio(); if (!ac) return;
+  duckMusic(500); // torcida gritando por cima da música
   noise(0.9 + intensity * 0.7, 0.16 + intensity * 0.22, 1900);
   noise(0.6 + intensity * 0.4, 0.10 + intensity * 0.14, 900, 0.08);
   const whistles = 2 + Math.round(intensity * 4);
@@ -328,12 +370,12 @@ function noise(d, vol, freq, delay) {
   src.connect(f).connect(g).connect(out()); src.start(t0);
 }
 const sfx = {
-  punch: () => { noise(0.12, 0.25, 700); tone(120, 0.12, 'sine', 0.2, 50); },
+  punch: () => { duckMusic(250); noise(0.12, 0.25, 700); tone(120, 0.12, 'sine', 0.2, 50); },
   whiff: () => noise(0.09, 0.06, 2400),
   block: () => { tone(300, 0.08, 'square', 0.08, 180); noise(0.06, 0.1, 1200); },
   bell: () => { tone(1180, 0.7, 'sine', 0.16); setTimeout(() => tone(1180, 0.7, 'sine', 0.16), 260); },
   crowd: () => { crowdExcite(0.7); crowdShout(1); },
-  special: () => { tone(220, 0.45, 'sawtooth', 0.14, 880); noise(0.4, 0.16, 500); },
+  special: () => { duckMusic(700); tone(220, 0.45, 'sawtooth', 0.14, 880); noise(0.4, 0.16, 500); },
   heal: () => tone(660, 0.25, 'sine', 0.1, 990)
 };
 
@@ -591,7 +633,7 @@ function startNextMatch() {
   state.round = 1; state.player.wins = 0; state.npc.wins = 0;
   state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
   state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans();
-  startRound();
+  startRound(); startMusic(); // música segue em loop (no AUTO, sem reiniciar)
 }
 $('next-match-btn').onclick = startNextMatch;
 function updateSpecialBtn() {
@@ -1007,11 +1049,11 @@ $('sound-toggle').onclick = () => {
   localStorage.setItem('boxe-sound', state.sound ? '1' : '0');
   $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
   if (state.sound) audio();
-  updateCrowd();
+  updateCrowd(); syncMusic(); // desligou: fade-out no frame; ligou lutando: volta com fade
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); updateAutoUi(); if (state.auto) showToast('🤖 AUTO ligado — Tahw lutando sozinho!'); }; // curtidas de antes do LUTAR contam pra plateia
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); startMusic(); updateAutoUi(); if (state.auto) showToast('🤖 AUTO ligado — Tahw lutando sozinho!'); }; // curtidas de antes do LUTAR contam pra plateia; música só começa aqui (interação)
 $('auto-toggle').onclick = () => { audio(); setAuto(!state.auto); }; // tela inicial: liga antes de lutar
 $('auto-btn').onclick = () => { audio(); setAuto(!state.auto); }; // durante a luta: botão discreto na lateral
 updateAutoUi();
@@ -1022,10 +1064,16 @@ function setPaused(v) {
   state.paused = v;
   $('paused-screen').classList.toggle('hidden', !v);
   $('pause-btn').textContent = v ? '▶' : '⏸';
+  syncMusic(); // pausou: fade-out no frame; voltou: música retorna com fade
 }
 $('pause-btn').onclick = () => setPaused(!state.paused);
 $('resume-btn').onclick = () => setPaused(false);
-document.addEventListener('visibilitychange', () => { if (document.hidden && state.phase === 'fight') setPaused(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (music && !music.paused) music.pause(); // trocou de app: música para na hora (frame congela)
+    if (state.phase === 'fight') setPaused(true);
+  } else syncMusic(); // voltou pra tela: retoma se não estiver pausado/sem som
+});
 
 // ------------------------------------------------------------- controles toque/teclado
 function bindHold(id, on, off) {
@@ -2261,6 +2309,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (now - last < 1000 / 30) return; // teto de 30 FPS pra transmissão
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  updateMusicVolume(dt); // fade/ducking da música, inclusive pausado
   flushPendingLikes(now); // curtidas agrupadas, no máximo a cada LIKE_FLUSH_MS
   pollGamepad();
   if (!state.paused && state.phase !== 'menu') {
