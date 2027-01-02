@@ -53,16 +53,23 @@
  * MESMA pessoa ela aparece
  * grandão na tela e o especial do Tahw sobe um pedaço grande. No fim da
  * partida, ranking ❤️ Quem mais curtiu (top 5).
+ * Noite toda no AUTO sem ir largando: teto em filas/caches, limpeza
+ * periódica (1x/min), fotinha em miniatura, buffer de ruído reaproveitado
+ * e torcida sem empilhar automação de áudio a cada frame.
  * Capivara (30) cura grande E ativa o MODO SUPER do Tahw (aura vermelha
  * de fogo) até o fim do round, espelhando o furioso do Chat: transformação,
  * luta/comemoração/derrota com aura, mais dano e um pouco mais rápido. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
+let lastCanvasW = 0, lastCanvasH = 0;
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const cw = Math.round(window.innerWidth * dpr), ch = Math.round(window.innerHeight * dpr);
+  if (cw === lastCanvasW && ch === lastCanvasH) return; // resize repetido não realoca o canvas
+  lastCanvasW = cw; lastCanvasH = ch;
   W = window.innerWidth; H = window.innerHeight;
-  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  canvas.width = cw; canvas.height = ch;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
 }
@@ -302,14 +309,27 @@ function crowdBreathing() {
               + 0.14 * Math.sin(t * Math.PI * 2 / 5.3 + 4.1);
   return clamp(v, 0, 1);
 }
-function updateCrowd() {
+let crowdGainValue = 0, crowdFilterValue = 520, lastCrowdUpdateAt = 0;
+function updateCrowd(force) {
   if (!crowdGain || !AC) return;
+  // Noite toda: NADA de setTargetAtTime a cada frame — a linha do tempo
+  // de automação do WebAudio só crescia e o jogo ia largando com as horas.
+  // Atualiza no máximo 10x/s, suavizando na mão e escrevendo o valor direto.
+  const now = performance.now();
+  const elapsed = now - lastCrowdUpdateAt;
+  if (!force && elapsed < 100) return;
+  lastCrowdUpdateAt = now;
   const breath = crowdBreathing();
   const target = state.sound
     ? 0.022 + breath * 0.040 + state.crowdHeat * 0.30 + state.crowdWaveEnv * 0.11 : 0;
-  crowdGain.gain.setTargetAtTime(target, AC.currentTime, 0.35); // sobe/desce devagar
-  if (crowdFilter) crowdFilter.frequency.setTargetAtTime(
-    430 + breath * 200 + state.crowdHeat * 620 + state.crowdWaveEnv * 320, AC.currentTime, 0.4);
+  const alpha = force ? 1 : 1 - Math.exp(-Math.min(elapsed, 1000) / 350); // ~timeConstant 0,35 de antes
+  crowdGainValue += (target - crowdGainValue) * alpha;
+  crowdGain.gain.value = crowdGainValue;
+  if (crowdFilter) {
+    const freq = 430 + breath * 200 + state.crowdHeat * 620 + state.crowdWaveEnv * 320;
+    crowdFilterValue += (freq - crowdFilterValue) * (force ? 1 : 1 - Math.exp(-Math.min(elapsed, 1000) / 400));
+    crowdFilter.frequency.value = crowdFilterValue;
+  }
 }
 // De vez em quando uma onda de grito/palmas passa pela arena sozinha.
 function crowdWaveTick() {
@@ -356,7 +376,8 @@ function crowdOoh(intensity) {
     g.gain.setValueAtTime(0.0001, ac.currentTime);
     g.gain.exponentialRampToValueAtTime(0.05 + intensity * 0.05, ac.currentTime + 0.09);
     g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.55);
-    o.connect(f).connect(g).connect(out()); o.start(); o.stop(ac.currentTime + 0.6);
+    o.connect(f).connect(g).connect(out()); o.onended = () => { o.disconnect(); f.disconnect(); g.disconnect(); };
+    o.start(); o.stop(ac.currentTime + 0.6);
   }
 }
 function crowdExcite(amount) {
@@ -370,18 +391,25 @@ function tone(f, d, type, vol, slide, delay) {
   if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t0 + d);
   g.gain.setValueAtTime(vol || 0.12, t0);
   g.gain.exponentialRampToValueAtTime(0.001, t0 + d);
-  o.connect(g).connect(out()); o.start(t0); o.stop(t0 + d);
+  o.connect(g).connect(out()); o.onended = () => { o.disconnect(); g.disconnect(); };
+  o.start(t0); o.stop(t0 + d);
 }
+let noiseBuffer = null; // um buffer só, reaproveitado a noite toda
 function noise(d, vol, freq, delay) {
   if (!state.sound) return; const ac = audio(); if (!ac) return;
   const t0 = ac.currentTime + (delay || 0);
-  const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate * d), ac.sampleRate);
-  const ch = buf.getChannelData(0); for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
-  const src = ac.createBufferSource(); src.buffer = buf;
+  if (!noiseBuffer) { // antes cada murro/palma alocava um buffer novo
+    noiseBuffer = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+    const ch = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+  }
+  const src = ac.createBufferSource(); src.buffer = noiseBuffer;
   const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 900;
   const g = ac.createGain(); g.gain.setValueAtTime(vol, t0);
   g.gain.exponentialRampToValueAtTime(0.001, t0 + d);
-  src.connect(f).connect(g).connect(out()); src.start(t0);
+  src.connect(f).connect(g).connect(out());
+  src.onended = () => { src.disconnect(); f.disconnect(); g.disconnect(); };
+  src.start(t0, Math.random() * Math.max(0, 2 - d), d); // trecho aleatório do mesmo buffer
 }
 const sfx = {
   punch: () => { duckMusic(250); noise(0.12, 0.25, 700); tone(120, 0.12, 'sine', 0.2, 50); },
@@ -394,7 +422,11 @@ const sfx = {
 };
 
 // ------------------------------------------------------------- luta
-function schedule(delay, fn) { state.script.push({ at: state.time + delay, fn }); }
+const SCRIPT_MAX = 300; // teto de ações agendadas (presente/comemoração)
+function schedule(delay, fn) {
+  if (state.script.length >= SCRIPT_MAX) return;
+  state.script.push({ at: state.time + delay, fn });
+}
 function hit(attacker, defender, dmg, kind) {
   if (state.phase !== 'fight' || defender.ko) return false;
   attacker.punchT = 0.28; attacker.punchKind = kind;
@@ -618,7 +650,7 @@ function endRound(winner, reason) {
   // comemoração toca junto; o cartão (campeão + ranking) entra aos 6s, com
   // a tela só dos personagens até lá. Entre rounds continua 1,6s.
   // Amarrado ao relógio do jogo (state.time): pausar congela a espera junto.
-  $('ko-screen').classList.add('hidden');
+  $('ko-screen').classList.add('hidden'); endCardShown = false;
   // arara/trono/selfie: sequência inteira antes do cartão, espera um tiquinho mais
   const celebWait = state.celebStyle === 'arara' || state.celebStyle === 'trono' || state.celebStyle === 'selfie' ? 6.4 : 6;
   state.endCardAt = state.time + (state.matchOver ? celebWait : 1.6);
@@ -650,16 +682,27 @@ function startRound(newMatch) {
   // repetir a anterior) quando a luta nova começa.
   if (newMatch) pickNextArena();
   state.crowdWaveEnv = 0; state.crowdWaveUntil = 0; state.nextCrowdWaveAt = state.time + 6 + Math.random() * 7;
-  $('ko-screen').classList.add('hidden');
+  $('ko-screen').classList.add('hidden'); endCardShown = false;
   $('next-match-btn').classList.add('hidden');
   sfx.bell(); updateSpecialBtn();
 }
 // Partida nova (primeira ou próxima): placar zera e a arena troca aqui —
 // entre rounds ela fica a mesma até os 5 rounds acabarem.
+function releaseFanCard(liker) { // devolve a memória do cartão pré-renderizado
+  if (liker && liker._fanCard) { liker._fanCard.width = 0; liker._fanCard.height = 0; }
+  if (liker) { liker._fanCard = null; liker._fanCardTotal = null; liker._fanCardImgReady = false; }
+}
 function beginMatch(resetLikers) {
   state.round = 1; state.player.wins = 0; state.npc.wins = 0;
   state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
-  if (resetLikers) { state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans(); }
+  if (resetLikers) {
+    for (const liker of Object.values(state.likers)) releaseFanCard(liker);
+    state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans();
+  }
+  // ranking/banner da partida anterior não seguram fotinha na memória
+  const ranking = $('helpers-ranking');
+  if (ranking) { ranking.innerHTML = ''; ranking.classList.add('hidden'); }
+  $('banner').innerHTML = '';
   startRound(true); startMusic(); // música segue em loop (no AUTO, sem reiniciar)
 }
 // Próxima luta SÓ quando o Tahw apertar (botão, X do controle ou Enter/espaço).
@@ -670,8 +713,11 @@ function startNextMatch() {
   beginMatch(true);
 }
 $('next-match-btn').onclick = startNextMatch;
+let specialBtnFull = null;
 function updateSpecialBtn() {
   const full = state.player.special >= 100;
+  if (full === specialBtnFull) return; // nada de mexer no DOM a cada frame
+  specialBtnFull = full;
   const c = $('btn-c');
   c.textContent = full ? 'ESPECIAL' : 'C';
   c.classList.toggle('special', full);
@@ -837,10 +883,19 @@ function applyGift(key, diamonds) {
 }
 function giftSide(key) { return GIFTS[key] ? GIFTS[key].side : 'chat'; }
 // Ranking da partida: conta presentes e moedas por pessoa, por lado ajudado.
+const HELPERS_MAX = 120; // teto de presenteadores guardados por lado/partida
 function recordHelper(side, ev, count) {
   const from = ev.from || 'Visitante';
   const book = state.helpers[side];
-  if (!book[from]) book[from] = { from, avatar: ev.avatar || null, gifts: 0, coins: 0 };
+  if (!book[from]) {
+    const names = Object.keys(book);
+    if (names.length >= HELPERS_MAX) { // sai quem menos ajudou (ranking é top 5)
+      let worst = names[0];
+      for (const name of names) if (book[name].coins < book[worst].coins) worst = name;
+      delete book[worst];
+    }
+    book[from] = { from, avatar: ev.avatar || null, gifts: 0, coins: 0 };
+  }
   if (ev.avatar) book[from].avatar = ev.avatar;
   book[from].gifts += count;
   book[from].coins += (ev.diamonds || (GIFTS[ev.giftKey] ? GIFTS[ev.giftKey].coins : 1)) * count;
@@ -1018,7 +1073,7 @@ function addLikes(ev) {
       total++;
       if (state.likers[k].lastLikeAt < oldestAt) { oldestAt = state.likers[k].lastLikeAt; oldestKey = k; }
     }
-    if (total >= 200 && oldestKey) { delete state.likers[oldestKey]; likeFansDirty = true; }
+    if (total >= 200 && oldestKey) { releaseFanCard(state.likers[oldestKey]); delete state.likers[oldestKey]; likeFansDirty = true; }
     liker = state.likers[key] = { from, avatar: ev.avatar || null, total: 0, lastLikeAt: state.time, roundMilestones: 0 };
   }
   if (ev.avatar) liker.avatar = ev.avatar;
@@ -1058,15 +1113,17 @@ function processLikeCelebrations() {
     state.likeCelebration = { ...state.likeCelebrationQueue.shift(), until: state.time + 2.6 };
   }
 }
-let toastUntil = 0, toastText = '';
+let toastUntil = 0, toastText = '', endCardShown = false;
 function showToast(t) { toastText = t; toastUntil = state.time + 2.4; }
 
 // ------------------------------------------------------------- websocket / conta
-let ws = null;
+let ws = null, wsReconnectTimer = null;
 function connectWs() {
+  clearTimeout(wsReconnectTimer); wsReconnectTimer = null;
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  ws = new WebSocket(proto + location.host);
-  ws.onmessage = (m) => {
+  const socket = new WebSocket(proto + location.host);
+  ws = socket;
+  socket.onmessage = (m) => {
     let ev; try { ev = JSON.parse(m.data); } catch (e) { return; }
     if (ev.type === 'status') {
       $('status-text').textContent = ev.state === 'online' ? 'AO VIVO' : ev.message;
@@ -1074,7 +1131,13 @@ function connectWs() {
     } else if (ev.type === 'gift') enqueueGift(ev);
     else if (ev.type === 'like') queueLikes(ev); // agrupado: conta por pessoa sem travar por evento
   };
-  ws.onclose = () => setTimeout(connectWs, 3000);
+  socket.onclose = () => {
+    socket.onmessage = null; socket.onclose = null; socket.onerror = null; // socket velho não segura nada
+    if (ws === socket) ws = null;
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = setTimeout(connectWs, 3000);
+  };
+  socket.onerror = () => { try { socket.close(); } catch (e) { /* já caiu */ } };
 }
 connectWs();
 function sendWs(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
@@ -1092,7 +1155,7 @@ $('sound-toggle').onclick = () => {
   localStorage.setItem('boxe-sound', state.sound ? '1' : '0');
   $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
   if (state.sound) audio();
-  updateCrowd(); syncMusic(); // desligou: fade-out no frame; ligou lutando: volta com fade
+  updateCrowd(true); syncMusic(); // desligou: fade-out no frame; ligou lutando: volta com fade
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
@@ -1226,7 +1289,8 @@ window.addEventListener('gamepaddisconnected', () => {
 const padPrev = {};
 function pollGamepad() {
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-  const gp = [...pads].find(p => p && p.connected !== false);
+  let gp = null;
+  for (let i = 0; i < pads.length; i++) if (pads[i] && pads[i].connected !== false) { gp = pads[i]; break; }
   setGamepadConnected(!!gp); // cobre controle já conectado ao abrir a página
   if (!gp) return;
   const pressed = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
@@ -1371,7 +1435,7 @@ function drawAmbient(effect, floorY) {
       ctx.fillRect(x, y, p.size, p.size);
     }
   } else if (effect === 'fireflies') { // noite: vagalumes voando aleatório
-    for (const p of ambientParticles.slice(0, 34)) {
+    for (let pi = 0; pi < 34; pi++) { const p = ambientParticles[pi];
       const x = p.x * W + Math.sin(t * 0.35 * p.speed + p.phase) * 34 + Math.sin(t * 0.9 + p.phase * 3) * 10;
       const y = floorY - (0.10 + p.y * 0.42) * H + Math.cos(t * 0.45 * p.speed + p.phase * 2) * 22;
       const pulse = Math.pow(0.5 + 0.5 * Math.sin(t * (0.8 + p.speed * 0.5) + p.phase * 4), 3);
@@ -1383,7 +1447,7 @@ function drawAmbient(effect, floorY) {
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
     }
   } else if (effect === 'leaves' || effect === 'temple') { // mata/templo: folhinhas caindo devagar
-    for (const p of ambientParticles.slice(0, effect === 'temple' ? 14 : 22)) {
+    for (let pi = 0, pn = effect === 'temple' ? 14 : 22; pi < pn; pi++) { const p = ambientParticles[pi];
       const fall = (p.y + t * 0.016 * p.speed) % 1;
       const x = p.x * W + Math.sin(t * 0.8 + p.phase) * p.sway;
       const y = 110 + fall * Math.max(60, floorY - 110);
@@ -1393,7 +1457,7 @@ function drawAmbient(effect, floorY) {
       ctx.restore();
     }
     if (effect === 'temple') { // templo: poeira dourada leve junto das folhas
-      for (const p of ambientParticles.slice(14, 36)) {
+      for (let pi = 14; pi < 36; pi++) { const p = ambientParticles[pi];
         const x = (((p.x + t * 0.008 * p.speed) % 1.05) - 0.025) * W + Math.sin(t * 0.4 + p.phase) * p.sway;
         const y = floorY - (0.04 + p.y * 0.34) * H + Math.sin(t * 0.6 + p.phase * 2) * 5;
         const alpha = 0.10 + 0.16 * (0.5 + 0.5 * Math.sin(t * 0.9 + p.phase));
@@ -1402,7 +1466,7 @@ function drawAmbient(effect, floorY) {
       }
     }
   } else if (effect === 'bubbles') { // subaquática: bolhas subindo devagar
-    for (const p of ambientParticles.slice(0, 30)) {
+    for (let pi = 0; pi < 30; pi++) { const p = ambientParticles[pi];
       const rise = (p.y + t * 0.022 * p.speed) % 1;
       const x = p.x * W + Math.sin(t * 0.9 + p.phase) * 8;
       const y = floorY + 30 - rise * Math.max(80, floorY - 60);
@@ -1415,7 +1479,7 @@ function drawAmbient(effect, floorY) {
       ctx.fillRect(x - r * 0.4, y - r * 0.5, 1.6, 1.6);
     }
   } else if (effect === 'sparks') { // galpão: fagulhas subindo dos fogos nas laterais
-    for (const p of ambientParticles.slice(0, 30)) {
+    for (let pi = 0; pi < 30; pi++) { const p = ambientParticles[pi];
       const rise = (p.y + t * 0.05 * p.speed) % 1;
       const side = p.phase > Math.PI ? 0.06 : 0.94; // tambores de fogo dos dois lados
       const x = (side + (p.x - 0.5) * 0.10) * W + Math.sin(t * 2.2 + p.phase * 3) * 10 * rise;
@@ -1442,12 +1506,17 @@ function drawArenaImage(arena, floorY, alpha) {
   ctx.restore();
   return true;
 }
+let arenaGradient = null, arenaGradientKey = '';
 function drawArena(floorY) {
   const arena = ARENAS[state.arenaIndex];
   const fade = clamp((state.time - state.arenaFadeStart) / 0.6, 0, 1); // fade rápido na troca
-  const grad = ctx.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, arena.bg[0]); grad.addColorStop(1, arena.bg[1]);
-  ctx.fillStyle = grad; ctx.fillRect(-20, -20, W + 40, H + 40);
+  const gradKey = arena.id + '|' + W + 'x' + H;
+  if (gradKey !== arenaGradientKey) { // degradê em cache: nada de alocar por frame
+    arenaGradientKey = gradKey;
+    arenaGradient = ctx.createLinearGradient(0, 0, 0, H);
+    arenaGradient.addColorStop(0, arena.bg[0]); arenaGradient.addColorStop(1, arena.bg[1]);
+  }
+  ctx.fillStyle = arenaGradient; ctx.fillRect(-20, -20, W + 40, H + 40);
   let drew = false;
   if (fade < 1 && state.prevArenaIndex >= 0) drew = drawArenaImage(ARENAS[state.prevArenaIndex], floorY, 1);
   drew = drawArenaImage(arena, floorY, fade) || drew;
@@ -2103,20 +2172,52 @@ function drawLegend() {
 }
 // Fotinhas de quem mandou presente: atrás do Chat até o fim do round, e
 // a mais recente NA CARA dele por alguns segundos. Sem foto, inicial.
-const imgCache = {};
+// Fotinha em MINIATURA: a foto original do TikTok pode vir grande e
+// decodificada ela pesa; guardamos só um canvas de 96px por pessoa e
+// soltamos a imagem original. Teto de 64 miniaturas (LRU), a noite toda.
+const AVATAR_CACHE_MAX = 64, AVATAR_THUMB_PX = 96;
+const imgCache = new Map();
+function trimAvatarCache() {
+  while (imgCache.size > AVATAR_CACHE_MAX) {
+    const oldestUrl = imgCache.keys().next().value;
+    const oldest = imgCache.get(oldestUrl);
+    if (oldest && oldest.thumb) { oldest.thumb.width = 0; oldest.thumb.height = 0; }
+    if (oldest) { oldest.img = null; oldest.thumb = null; }
+    imgCache.delete(oldestUrl);
+  }
+}
 function avatarImg(url) {
   if (!url) return null;
-  if (!imgCache[url]) {
-    const cached = Object.keys(imgCache);
-    if (cached.length >= 200) delete imgCache[cached[0]]; // teto de fotinhas em memória
-    const im = new Image();
-    im.crossOrigin = 'anonymous';
-    im.decoding = 'async'; // decodifica fora do caminho do desenho
-    im.src = url; imgCache[url] = im;
-    if (im.decode) im.decode().catch(() => {}); // foto pronta sem travar o frame
+  let entry = imgCache.get(url);
+  if (entry) {
+    if (state.time - entry.lastUsed > 5) { // LRU sem mexer no Map a cada frame
+      entry.lastUsed = state.time;
+      imgCache.delete(url); imgCache.set(url, entry);
+    }
+    return entry.thumb; // null enquanto carrega/falhou: desenho usa a inicial
   }
-  const im = imgCache[url];
-  return im.complete && im.naturalWidth ? im : null;
+  entry = { img: new Image(), thumb: null, failed: false, failedAt: 0, lastUsed: state.time };
+  imgCache.set(url, entry);
+  trimAvatarCache();
+  const im = entry.img;
+  im.crossOrigin = 'anonymous';
+  im.decoding = 'async'; // decodifica fora do caminho do desenho
+  im.onload = () => {
+    const thumb = document.createElement('canvas');
+    thumb.width = AVATAR_THUMB_PX; thumb.height = AVATAR_THUMB_PX;
+    const g = thumb.getContext('2d');
+    const side = Math.min(im.naturalWidth, im.naturalHeight) || AVATAR_THUMB_PX;
+    g.imageSmoothingEnabled = true;
+    g.drawImage(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2,
+      side, side, 0, 0, AVATAR_THUMB_PX, AVATAR_THUMB_PX);
+    entry.thumb = thumb;
+    entry.img = null; // original grande sai da memória, fica só a miniatura
+    im.onload = null; im.onerror = null;
+  };
+  im.onerror = () => { entry.failed = true; entry.failedAt = performance.now(); entry.img = null; };
+  im.src = url;
+  if (im.decode) im.decode().catch(() => {}); // foto pronta sem travar o frame
+  return null;
 }
 function drawAvatarCircle(cx, cy, r, person, ring, alpha) {
   ctx.save();
@@ -2201,9 +2302,9 @@ function likeFanCard(liker) {
   g.fillStyle = '#4527a0'; g.fill(); g.clip();
   if (im) {
     // recorte quadrado do centro da foto, uma vez só (não por frame)
-    const side = Math.min(im.naturalWidth, im.naturalHeight);
+    const side = Math.min(im.width, im.height); // miniatura em cache
     g.imageSmoothingEnabled = true;
-    g.drawImage(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2,
+    g.drawImage(im, (im.width - side) / 2, (im.height - side) / 2,
       side, side, cx - r, cy - r, r * 2, r * 2);
   } else {
     g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -2359,6 +2460,47 @@ function draw() {
   }
 }
 
+// Limpeza periódica (1x/min) pra noite toda no AUTO: teto em tudo que
+// pode acumular com as horas e devolução de memória do que já saiu de
+// cena. Não muda visual nem mecânica — só não deixa lixo crescer.
+let nextCleanupAt = 60;
+function periodicCleanup() {
+  if (state.confetti.length > 260) state.confetti.splice(0, state.confetti.length - 260);
+  if (state.script.length > SCRIPT_MAX) state.script.splice(0, state.script.length - SCRIPT_MAX);
+  if (state.giftQueue.length > 41) state.giftQueue.length = 41;
+  if (state.likeCelebrationQueue.length > 6) state.likeCelebrationQueue.length = 6;
+  const nowMs = performance.now();
+  autoTapTimes = autoTapTimes.filter(t => nowMs - t < 700);
+  if (state.time >= toastUntil) toastText = '';
+  if (!state.bannerActive && $('banner').innerHTML) $('banner').innerHTML = '';
+  // cartão de quem saiu da arquibancada (top 10) não fica segurando memória
+  const onStands = new Set(likeFansCache);
+  for (const liker of Object.values(state.likers)) {
+    if (liker._fanCard && !onStands.has(liker)) releaseFanCard(liker);
+  }
+  // miniatura que falhou há mais de 10min sai do cache (pode tentar de novo)
+  for (const [url, entry] of imgCache) {
+    if (entry.failed && nowMs - entry.failedAt > 600000) imgCache.delete(url);
+  }
+  trimAvatarCache();
+}
+// Ações agendadas sem alocar array novo a cada frame (compacta no lugar;
+// o que for agendado durante a execução espera o próximo frame, igual antes).
+function runScript() {
+  const list = state.script, n = list.length;
+  let w = 0;
+  for (let i = 0; i < n; i++) {
+    const a = list[i];
+    if (state.time >= a.at) {
+      a.fn();
+      if (state.script !== list) return; // round/partida nova trocou a fila: para aqui
+    } else list[w++] = a;
+  }
+  const added = list.length - n;
+  for (let j = 0; j < added; j++) list[w + j] = list[n + j];
+  list.length = w + added;
+}
+
 // ------------------------------------------------------------- loop ~30fps
 let last = performance.now(), acc = 0;
 function frame(now) {
@@ -2371,8 +2513,15 @@ function frame(now) {
   if (!state.paused && state.phase !== 'menu') {
     state.time += dt;
     state.crowdHeat = Math.max(0, state.crowdHeat - dt * 0.10); // torcida esfria devagar
-    for (const c of state.confetti) { c.x += c.vx * dt + Math.sin(state.time * 3 + c.rot) * 0.0006; c.y += c.vy * dt; c.rot += c.vr * dt; }
-    state.confetti = state.confetti.filter(c => c.y < 1.05);
+    { // confete atualizado e compactado no lugar, sem array novo por frame
+      const list = state.confetti; let w = 0;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        c.x += c.vx * dt + Math.sin(state.time * 3 + c.rot) * 0.0006; c.y += c.vy * dt; c.rot += c.vr * dt;
+        if (c.y < 1.05) list[w++] = c;
+      }
+      list.length = w;
+    }
     crowdWaveTick();
     updateCrowd();
     state.legendScroll += dt * 14;
@@ -2385,12 +2534,14 @@ function frame(now) {
       if (f.ko) f.koT += dt;
     }
     // ações agendadas (presentes esperam no pause porque time congela)
-    state.script = state.script.filter(a => { if (state.time >= a.at) { a.fn(); return false; } return true; });
+    runScript();
     processGiftQueue();
     processLikeCelebrations();
     if (state.bannerActive && state.time >= state.bannerUntil) {
       state.bannerActive = false; $('banner').classList.add('hidden');
+      $('banner').innerHTML = ''; // solta a fotinha do banner
     }
+    if (state.time >= nextCleanupAt) { nextCleanupAt = state.time + 60; periodicCleanup(); }
     if (state.phase === 'fight') {
       p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0 && !playerTransforming(); // agachado desvia, mas não anda nem soca
       p.block = input.block && !p.duck && p.specialT <= 0 && !playerTransforming();
@@ -2417,7 +2568,9 @@ function frame(now) {
       }
     } else if (state.phase === 'ko') {
       // cartão de fim entra só quando a animação dos personagens termina
-      if (state.time >= state.endCardAt) $('ko-screen').classList.remove('hidden');
+      if (state.time >= state.endCardAt && !endCardShown) {
+        endCardShown = true; $('ko-screen').classList.remove('hidden');
+      }
       p.duckAnim = Math.max(0, p.duckAnim - dt / 0.22); // levanta se o round acabou agachado
       // campeão vai pro meio do ringue pulando; perdedor pro canto
       for (const f of [p, n]) {
