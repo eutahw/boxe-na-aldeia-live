@@ -45,7 +45,12 @@ const MIME = {
 const GIFT_KEYS = [
   { key: 'rose',            names: ['rose', 'rosa'] },
   { key: 'love_you',        names: ['i love you', 'love you', 'amo voce', 'amo vc', 'te amo'] },
-  { key: 'heart_me',        names: ['heart me'] },
+  // Coração de 10 moedas é o "Heart" (Heart Me é outro, de 1 moeda, e
+  // NÃO ativa o super). Nome exato primeiro: "Heart Hands"/"Finger Heart"
+  // continuam caindo nas Mãos coração, não aqui.
+  { key: 'heart',           names: ['heart', 'coracao'], exactOnly: true },
+  { key: 'dj_cactus',       names: ['dj cactus', 'dj cacto', 'cactus dj', 'cacto dj'] },
+  { key: 'amazing_like',    names: ['amazing like', 'incredible like', 'invincible like', 'curtida incrivel', 'curtida invencivel'] },
   { key: 'super_gg',        names: ['super gg', 'bow and arrow', 'bow arrow', 'arco e flecha', 'arco', 'flecha', 'cupid', 'cupido', 'archer', 'arqueiro'] },
   { key: 'gg',              names: ['gg'] },
   { key: 'candy_cane',      names: ['candy cane', 'bengala doce', 'bengala'] },
@@ -54,7 +59,6 @@ const GIFT_KEYS = [
   { key: 'mini_dino',       names: ['mini dino', 'mini dinosaur', 'mini dinossauro', 'dinossauro', 'dino'] },
   { key: 'hood',            names: ['capuz do bem', 'capuz', 'hood of good', 'good hood', 'hood'] },
   { key: 'perfume',         names: ['perfume'] },
-  { key: 'capybara',        names: ['capybara', 'capivara'] },
   { key: 'donut',           names: ['donut', 'doughnut', 'rosquinha'] },
   { key: 'mustache',        names: ['hat and mustache', 'mustache hat', 'chapeu e bigode', 'chapeu de bigode', 'mustache', 'moustache', 'bigode'] },
   { key: 'coconut_tree',    names: ['palm tree', 'coconut tree', 'coqueiro', 'palmeira', 'coconut', 'coco'] },
@@ -63,9 +67,9 @@ const GIFT_KEYS = [
 ];
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
 // Índice de nomes montado UMA vez (antes era refeito e reordenado a cada presente).
-const GIFT_NAME_INDEX = GIFT_KEYS.flatMap((g) => g.names.map((name2) => ({ key: g.key, name: norm(name2) })));
+const GIFT_NAME_INDEX = GIFT_KEYS.flatMap((g) => g.names.map((name2) => ({ key: g.key, name: norm(name2), exactOnly: !!g.exactOnly })));
 const GIFT_NAME_CONTAINED = GIFT_NAME_INDEX
-  .filter((a) => a.name.length >= 4)
+  .filter((a) => a.name.length >= 4 && !a.exactOnly) // Heart Gaze/Heart Hood não são o Coração
   .sort((a, b) => b.name.length - a.name.length);
 function giftKeyOf(name) {
   const n = norm(name);
@@ -214,17 +218,19 @@ function setStatus(state, message) {
 
 const DEMO_NAMES = {
   rose: 'Rosa', gg: 'GG', candy_cane: 'Bengala Doce', heart_hands: 'Mãos fazendo coração',
-  mini_dino: 'Mini Dino', capybara: 'Capivara', donut: 'Donut',
+  mini_dino: 'Mini Dino', heart: 'Coração', dj_cactus: 'DJ Cactus',
+  amazing_like: 'Curtida Incrível', donut: 'Donut',
   mustache: 'Chapéu e Bigode', coconut_tree: 'Coqueiro', piranhas: 'Corgi',
   super_gg: 'Super GG', perfume: 'Perfume',
-  love_you: 'Amo você', heart_me: 'Heart Me', fireworks: 'Fogos de Artifício', hood: 'Capuz do Bem',
+  love_you: 'Amo você', fireworks: 'Fogos de Artifício', hood: 'Capuz do Bem',
   galaxy: 'Galáxia', other: 'Presente'
 };
 const DEMO_COINS = {
-  rose: 1, gg: 1, candy_cane: 1, heart_hands: 5, mini_dino: 10, capybara: 30,
+  rose: 1, gg: 1, candy_cane: 1, heart_hands: 5, mini_dino: 10, heart: 10,
+  dj_cactus: 10, amazing_like: 10,
   donut: 30, mustache: 99, coconut_tree: 199, piranhas: 299,
   super_gg: 100, galaxy: 1000, perfume: 20,
-  love_you: 1, heart_me: 1, fireworks: 5, hood: 10, other: 1
+  love_you: 1, fireworks: 5, hood: 10, other: 1
 };
 function demoShareEvent(from, avatar) {
   return {
