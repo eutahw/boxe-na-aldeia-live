@@ -62,17 +62,19 @@ const GIFT_KEYS = [
   { key: 'galaxy',          names: ['galaxy', 'galaxia'] }
 ];
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+// Índice de nomes montado UMA vez (antes era refeito e reordenado a cada presente).
+const GIFT_NAME_INDEX = GIFT_KEYS.flatMap((g) => g.names.map((name2) => ({ key: g.key, name: norm(name2) })));
+const GIFT_NAME_CONTAINED = GIFT_NAME_INDEX
+  .filter((a) => a.name.length >= 4)
+  .sort((a, b) => b.name.length - a.name.length);
 function giftKeyOf(name) {
   const n = norm(name);
-  const all = GIFT_KEYS.flatMap((g) => g.names.map((name2) => ({ key: g.key, name: norm(name2) })));
+  const all = GIFT_NAME_INDEX;
   // Nome exato primeiro (ex.: "GG" e "Dino" não podem casar por pedaço
   // dentro de outro nome); depois o nome conhecido mais longo contido.
   const exact = all.find((a) => n === a.name);
   if (exact) return exact.key;
-  const hit = all
-    .filter((a) => a.name.length >= 4)
-    .sort((a, b) => b.name.length - a.name.length)
-    .find((a) => n.includes(a.name));
+  const hit = GIFT_NAME_CONTAINED.find((a) => n.includes(a.name));
   return hit ? hit.key : 'other';
 }
 
@@ -193,10 +195,18 @@ function sendJson(res, code, obj) {
 // ---------------------------------------------------------------- websocket
 const wss = new WebSocketServer({ server });
 function broadcast(obj) {
+  if (!wss.clients.size) return;
   const msg = JSON.stringify(obj);
-  for (const client of wss.clients) if (client.readyState === 1) client.send(msg);
+  for (const client of wss.clients) {
+    if (client.readyState !== 1) continue;
+    // Cliente travado/lento a noite toda não acumula buffer sem teto no
+    // servidor: passou de 512 KB esperando, derruba (a página reconecta).
+    if (client.bufferedAmount > 512 * 1024) { try { client.terminate(); } catch (e) { /* já caiu */ } continue; }
+    client.send(msg);
+  }
 }
 function setStatus(state, message) {
+  if (liveStatus.state === state && liveStatus.message === message) return; // sem repetir log/broadcast
   liveStatus = { state, message };
   console.log('[status]', message);
   broadcast({ type: 'status', ...liveStatus });
@@ -300,6 +310,7 @@ let connecting = false;
 let retryTimer = null;
 let evidenceTimer = null;
 let silenceTimer = null;
+let silenceArmedAt = 0; // último rearme do watchdog de silêncio
 let generation = 0; // invalida callbacks de conexões antigas ao trocar de @
 
 function userNameOf(data) {
@@ -347,6 +358,7 @@ function scheduleRetry(delayMs) {
 function clearWatchdogs() {
   clearTimeout(evidenceTimer); evidenceTimer = null;
   clearTimeout(silenceTimer); silenceTimer = null;
+  silenceArmedAt = 0;
 }
 
 // Chegou evento real da sala: agora sim é AO VIVO. Rearma o watchdog de
@@ -357,6 +369,10 @@ function noteLiveEvent(gen) {
   connectionEventAt = lastEventAt;
   clearTimeout(evidenceTimer); evidenceTimer = null;
   if (liveStatus.state !== 'online') setStatus('online', 'AO VIVO');
+  // Rearma no máximo a cada 5s: chat/curtida chegando sem parar não
+  // fica criando e cancelando timer a noite toda (timeout é de 90s).
+  if (silenceTimer && Date.now() - silenceArmedAt < 5000) return;
+  silenceArmedAt = Date.now();
   clearTimeout(silenceTimer);
   silenceTimer = setTimeout(() => {
     if (gen !== generation) return;
@@ -431,11 +447,10 @@ async function connectTikTok() {
       diamonds: gift.diamonds
     });
   });
-  connection.on(WebcastEvent.CHAT, (data) => {
-    if (!mine()) return;
-    noteLiveEvent(gen);
-    broadcast({ type: 'chat', from: userNameOf(data), comment: String(data.comment || '').slice(0, 200) });
-  });
+  // Chat/follow/share/espectadores só provam sala viva: o jogo não usa
+  // esses eventos, então não são repassados (menos tráfego e menos
+  // acordar a página a noite toda com evento que ela joga fora).
+  connection.on(WebcastEvent.CHAT, () => { if (mine()) noteLiveEvent(gen); });
   connection.on(WebcastEvent.LIKE, (data) => {
     if (!mine()) return;
     noteLiveEvent(gen);
@@ -447,20 +462,9 @@ async function connectTikTok() {
       uniqueId: uniqueIdOf(data), count: Number(data.likeCount || 1),
       totalLikeCount: Number(data.totalLikeCount || 0) });
   });
-  connection.on(WebcastEvent.FOLLOW, (data) => {
-    if (mine()) noteLiveEvent(gen);
-    if (mine()) broadcast({ type: 'follow', from: userNameOf(data),
-      avatar: avatarOf(data), uniqueId: uniqueIdOf(data) });
-  });
-  connection.on(WebcastEvent.SHARE, (data) => {
-    if (mine()) noteLiveEvent(gen);
-    if (mine()) broadcast({ type: 'share', from: userNameOf(data),
-      avatar: avatarOf(data), uniqueId: uniqueIdOf(data) });
-  });
-  connection.on(WebcastEvent.ROOM_USER, (data) => {
-    if (mine()) noteLiveEvent(gen);
-    if (mine()) broadcast({ type: 'viewers', count: Number(data.viewerCount || data.total || 0) });
-  });
+  connection.on(WebcastEvent.FOLLOW, () => { if (mine()) noteLiveEvent(gen); });
+  connection.on(WebcastEvent.SHARE, () => { if (mine()) noteLiveEvent(gen); });
+  connection.on(WebcastEvent.ROOM_USER, () => { if (mine()) noteLiveEvent(gen); });
   // Entrada de espectador / ação social também provam sala viva.
   if (WebcastEvent.MEMBER) connection.on(WebcastEvent.MEMBER, () => { if (mine()) noteLiveEvent(gen); });
   if (WebcastEvent.SOCIAL) connection.on(WebcastEvent.SOCIAL, () => { if (mine()) noteLiveEvent(gen); });
