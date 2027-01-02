@@ -41,8 +41,9 @@
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
  * e a próxima luta só começa quando o Tahw apertar o botão — no AUTO,
  * recomeça sozinha depois do cartão/ranking.
- * Torcida ambiente sobe com os golpes. Música "Aura de Combate" dele
- * em loop durante a luta (volume 0,35, fade, ducking nos golpes), só depois
+ * Torcida ambiente sobe com os golpes. Playlist dele (Aura de Combate,
+ * Boxe com Aura e Ring Ready 1/2) em sequência voltando ao início durante
+ * a luta (volume 0,35, fade, ducking nos golpes, próxima pré-carregada), só depois
  * do LUTAR, respeitando som/pause. Sete arenas de fundo (azul neon,
  * aldeia no pôr do sol, noite de lua cheia, mata de dia, galpão urbano,
  * templo de pedra e subaquática; imagens dele), sorteadas a cada
@@ -255,23 +256,60 @@ function audio() {
   return AC;
 }
 function out() { return masterGain || AC.destination; }
-// Música de fundo que o Tahw mandou ("Aura de Combate", otimizada em
-// public/audio/): toca em loop durante a luta, com fade de
-// entrada/saída, pra dar emoção sem cobrir murro, especial e torcida —
-// esses continuam aparecendo e ainda "abaixam" a música por um instante
-// (ducking) quando acontecem. Só começa depois do LUTAR (interação, como
-// o navegador exige) e respeita botão de som, pause e troca de app.
-const MUSIC_SRC = 'audio/aura-de-combate.mp3';
+// Playlist de fundo que o Tahw mandou (otimizada em public/audio/,
+// 96 kbps, faixas novas niveladas na mesma altura da Aura de Combate):
+// uma emenda na outra em sequência e volta ao início, a luta inteira
+// (e a noite toda no AUTO), com fade de entrada/saída, pra dar emoção
+// sem cobrir murro, especial e torcida — esses continuam aparecendo e
+// ainda "abaixam" a música por um instante (ducking) quando acontecem.
+// Só começa depois do LUTAR (interação, como o navegador exige) e
+// respeita botão de som, pause e troca de app. A próxima faixa fica
+// pré-carregada pra emendar sem buraco.
+const MUSIC_PLAYLIST = [
+  'audio/aura-de-combate.mp3',
+  'audio/boxe-com-aura.mp3',
+  'audio/ring-ready-1.mp3',
+  'audio/ring-ready-2.mp3',
+];
 const MUSIC_VOLUME = 0.35; // volume da música (ele achou 0,14 baixo demais)
 const MUSIC_DUCK_VOLUME = 0.16; // cai pra menos da metade quando murro/especial/torcida gritam
-let music = null, musicWanted = false, musicDuckUntil = 0;
+let music = null, musicNext = null, musicIndex = 0, musicWanted = false, musicDuckUntil = 0;
+function makeTrack(i) {
+  const a = new Audio(MUSIC_PLAYLIST[i]);
+  a.preload = 'auto';
+  a.volume = 0; // entra com fade, nunca de supetão
+  const onDone = (e) => { if (e.currentTarget === music) advanceMusic(); };
+  a.addEventListener('ended', onDone);
+  a.addEventListener('error', onDone); // faixa quebrada não trava a noite: pula
+  return a;
+}
+function preloadNextMusic() {
+  const next = (musicIndex + 1) % MUSIC_PLAYLIST.length;
+  if (musicNext && musicNext.dataset.index === String(next)) return;
+  try {
+    musicNext = makeTrack(next);
+    musicNext.dataset.index = String(next);
+    musicNext.load(); // pré-carrega pra emendar sem buraco
+  } catch (e) { musicNext = null; }
+}
+function advanceMusic() {
+  if (!music || music.ended === false && music.error === null && !music.paused) return;
+  const vol = music.volume;
+  musicIndex = (musicIndex + 1) % MUSIC_PLAYLIST.length; // sequência, voltando ao início
+  try {
+    music = (musicNext && musicNext.dataset.index === String(musicIndex))
+      ? musicNext : makeTrack(musicIndex);
+  } catch (e) { music = null; musicNext = null; return; }
+  musicNext = null;
+  music.volume = vol; // emenda na mesma altura, sem fade de novo
+  preloadNextMusic();
+  syncMusic();
+}
 function ensureMusic() {
   if (music) return music;
   try {
-    music = new Audio(MUSIC_SRC);
-    music.loop = true; // loop a luta inteira (e a noite toda no AUTO)
-    music.preload = 'auto';
-    music.volume = 0; // entra com fade, nunca de supetão
+    music = makeTrack(musicIndex);
+    preloadNextMusic();
   } catch (e) { music = null; }
   return music;
 }
