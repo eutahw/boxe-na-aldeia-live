@@ -13,7 +13,8 @@
  * Chat caindo) e levanta pro próximo. Banner de presente fica ~5s na tela.
  * Presentes com imagem real (PNGs que ele mandou): Rosa, GG, Mini Dino,
  * Donut e Capivara; Bengala Doce, Amo você e Mãos coração seguem emoji.
- * Legenda separada por lado: esquerda = te ajudam, direita = ajudam o Chat.
+ * Legenda num quadrado só do lado direito, com as duas listas separadas
+ * dentro dele (títulos TE AJUDAM / AJUDAM O CHAT), em zona segura.
  * Os DOIS lutadores são sprites dele (Tahw vermelho, Chat azul espelhado).
  * Agachar desvia do soco (X do controle / ↓ / botão na tela), com a
  * animação dele abaixando/levantando (tahw-duck1..8); o Chat também
@@ -86,12 +87,14 @@ const legendLine = ([key, g]) => ({
   text: (g.img ? '' : g.emoji + ' ') + g.label + ' (' + g.coins + '): ' + g.desc,
   giftKey: g.img ? key : null
 });
-// Legenda separada por lado pra não confundir: esquerda os que ajudam o
-// Tahw, direita os que ajudam o Chat. Cada lado rola no seu canto.
-const LEGEND_TAHW = [{ text: '💚 TE AJUDAM:' }]
-  .concat(Object.entries(GIFTS).filter(([, g]) => g.side === 'tahw').map(legendLine));
-const LEGEND_CHAT = [{ text: '😈 AJUDAM O CHAT:' }]
-  .concat(Object.entries(GIFTS).filter(([, g]) => g.side === 'chat').map(legendLine));
+// Legenda num quadrado só do lado direito: as duas listas ficam separadas
+// dentro dele, cada uma com seu título, rolando suave sem misturar.
+const LEGEND_TAHW = Object.entries(GIFTS).filter(([, g]) => g.side === 'tahw').map(legendLine);
+const LEGEND_CHAT = Object.entries(GIFTS).filter(([, g]) => g.side === 'chat').map(legendLine);
+const LEGEND_SECTIONS = [
+  { title: '💚 TE AJUDAM:', color: '#a5d6a7', entries: LEGEND_TAHW },
+  { title: '😈 AJUDAM O CHAT:', color: '#ef9a9a', entries: LEGEND_CHAT }
+];
 const BANNER_SECONDS = 5; // mensagem de presente fica um pouquinho mais na tela
 
 // Comemorações finais do Tahw EM SEQUÊNCIA, uma por luta ganha, sem
@@ -1842,40 +1845,59 @@ function drawHud() {
   }
 }
 const LEGEND_SAFE_BOTTOM_RATIO = 0.68; // retrato: legenda termina acima do terço inferior (chat/botões do TikTok cobrem o resto na tela de quem assiste)
-function drawLegendSide(entries, x, boxW) {
-  const arcadeH = arcadeVisible() ? 112 : 6;
-  const lineH = 19, lines = 3;
-  const boxH = lines * lineH + 10;
-  const bottom = H > W ? H * LEGEND_SAFE_BOTTOM_RATIO : H - arcadeH - 14;
-  const y = bottom - boxH;
-  ctx.fillStyle = 'rgba(10,6,30,0.55)';
-  ctx.fillRect(x, y, boxW, boxH);
-  ctx.font = '700 13px Arial'; ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(255,255,255,0.92)';
+function legendText(text, x, y, maxW) {
+  // contorno escuro + sombra leve: texto legível mesmo com o fundo do
+  // quadrado bem transparente sobre qualquer arena
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(0,0,0,0.65)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1;
+  ctx.strokeText(text, x, y, maxW);
+  ctx.fillText(text, x, y, maxW);
+  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+}
+function drawLegendSection(section, x, y, boxW, titleH, lineH, lines) {
+  ctx.font = '900 13px Arial'; ctx.textAlign = 'left'; ctx.fillStyle = section.color;
+  legendText(section.title, x + 8, y + titleH - 4, boxW - 14);
+  const listY = y + titleH;
+  const entries = section.entries;
   const total = entries.length * lineH;
-  const off = (state.legendScroll % total);
+  const off = state.legendScroll % total;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, listY, boxW, lines * lineH); ctx.clip();
+  ctx.font = '800 12.5px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.97)';
   for (let i = 0; i < lines + 1; i++) {
     const idx = Math.floor((off + i * lineH) / lineH) % entries.length;
     const entry = entries[idx];
-    const yy = y + 18 + i * lineH - (off % lineH);
-    if (yy <= y + 8 || yy >= y + lines * lineH + 8) continue;
+    const yy = listY + 14 + i * lineH - (off % lineH);
     // ícone real do presente na legenda (quem não tem PNG segue no emoji)
     const im = entry.giftKey ? giftImg(entry.giftKey) : null;
     if (im) {
       const prevSmooth = ctx.imageSmoothingEnabled;
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(im, x + 6, yy - 14, 18, 18);
+      ctx.drawImage(im, x + 6, yy - 13, 17, 17);
       ctx.imageSmoothingEnabled = prevSmooth;
-      ctx.fillText(entry.text, x + 28, yy, boxW - 34);
-    } else ctx.fillText(entry.text, x + 8, yy, boxW - 14);
+      legendText(entry.text, x + 27, yy, boxW - 33);
+    } else legendText(entry.text, x + 8, yy, boxW - 14);
   }
+  ctx.restore();
 }
 function drawLegend() {
-  if (state.bannerActive) return; // some durante o banner
-  // separada por lado, sem misturar: esquerda te ajudam, direita Chat.
-  // Caixas estreitas nos cantos pra não cobrir os lutadores nem os botões.
-  const boxW = Math.min(320, W * 0.46);
-  drawLegendSide(LEGEND_TAHW, 8, boxW);
-  drawLegendSide(LEGEND_CHAT, W - boxW - 8, boxW);
+  if (state.bannerActive) return; // some durante o banner de presente
+  // Um quadrado só do lado direito, com as duas listas separadas dentro
+  // dele: em cima os que te ajudam, embaixo os que ajudam o Chat.
+  const arcadeH = arcadeVisible() ? 112 : 6;
+  const boxW = Math.min(340, W * 0.5);
+  const titleH = 17, lineH = 17, lines = 2, pad = 6, dividerH = 7;
+  const sectionH = titleH + lines * lineH;
+  const boxH = pad * 2 + sectionH * 2 + dividerH;
+  const bottom = H > W ? H * LEGEND_SAFE_BOTTOM_RATIO : H - arcadeH - 14;
+  const x = W - boxW - 8, y = bottom - boxH;
+  ctx.fillStyle = 'rgba(10,6,30,0.24)'; // fundo bem transparente, só um véu
+  ctx.fillRect(x, y, boxW, boxH);
+  drawLegendSection(LEGEND_SECTIONS[0], x, y + pad, boxW, titleH, lineH, lines);
+  const dividerY = y + pad + sectionH + Math.floor(dividerH / 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillRect(x + 8, dividerY, boxW - 16, 1);
+  drawLegendSection(LEGEND_SECTIONS[1], x, y + pad + sectionH + dividerH, boxW, titleH, lineH, lines);
 }
 // Fotinhas de quem mandou presente: atrás do Chat até o fim do round, e
 // a mais recente NA CARA dele por alguns segundos. Sem foto, inicial.
