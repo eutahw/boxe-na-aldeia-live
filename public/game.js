@@ -68,9 +68,13 @@
  * do Chat: transformação, luta/comemoração/derrota com aura, mais dano
  * e um pouco mais rápido. DJ Cactus (10) e Curtida Incrível (10) são
  * raio direto no oponente/Tahw: -3 barrinhas de vida (30), sem defesa.
- * No Chat o raio toca a animação dele eletrocutado (chat-lightning1..8:
- * guarda -> dor -> explosão -> voando -> joelhos -> guarda), parado sem
- * lutar; se zerar a vida, ele cai normal depois que a animação acaba. */
+ * No Chat o raio toca a animação dele eletrocutado (chat-lightning1..8)
+ * e no Tahw a dele (tahw-lightning1..8, folha recortada na ordem lógica
+ * guarda -> dor -> raio atrás -> explosão -> voando -> agachando ->
+ * joelhos -> guarda): parado sem lutar (inclusive no AUTO); se zerar a
+ * vida, cai normal depois que a animação acaba. Raio NÃO causa dano em
+ * quem está no modo super/furioso: o presente fica guardado e é usado
+ * na próxima luta, contando no ranking/time de onde ele cair. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
@@ -162,13 +166,14 @@ const state = {
   player: fighter('TAHW', 0.26, 1, '#e53935', '#c68642'),
   npc: fighter('CHAT', 0.74, -1, '#1e88e5', '#e0ac69'),
   likes: 0, likeTotal: 0,
-  giftQueue: [], deferredGiftActions: [], giftQueueHoldUntil: 0, bannerUntil: 0, bannerActive: false,
+  giftQueue: [], deferredGiftActions: [], nextMatchGiftQueue: [], giftQueueHoldUntil: 0, bannerUntil: 0, bannerActive: false, // nextMatch: raio guardado (alvo super/furioso) pra próxima luta
   lightningFx: [], // raios de DJ Cactus/Curtida Incrível descendo na tela
   script: [], // ações agendadas do Chat {at, fn}
   playerShieldUntil: 0, playerFastUntil: 0, // Bengala Doce / Mãos coração
   npcWindupUntil: 0, // CHAT preparando soco de presente (telegrafia)
   npcFurioso: false, npcFuriosoAt: -9, // Mini Dino: CHAT mais forte até o fim do round (aura azul)
   npcLightningAt: -9, npcLightningUntil: 0, // DJ Cactus: Chat eletrocutado, parado sem lutar
+  playerLightningAt: -9, playerLightningUntil: 0, // Curtida Incrível: Tahw eletrocutado, parado sem lutar (nem no AUTO)
   playerSuper: false, playerSuperAt: -9, // Coração: Tahw MODO SUPER até o fim do round (aura vermelha)
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
@@ -460,9 +465,9 @@ function deferGiftAction(action) {
 }
 function runGiftAction(action) {
   if (state.phase !== 'fight') { deferGiftAction(action); return; } // acabou o round: guarda
-  if (action.type === 'apply') applyGift(action.key, action.diamonds);
+  if (action.type === 'apply') applyGift(action.key, action.diamonds, action.ev);
   else if (action.type === 'punch') npcPunch(action.kind, true);
-  else if (action.type === 'lightning') lightningStrike(action.target);
+  else if (action.type === 'lightning') lightningStrike(action.target, action.ev);
 }
 function scheduleGift(delay, action) {
   schedule(delay, () => runGiftAction(action), action);
@@ -470,6 +475,9 @@ function scheduleGift(delay, action) {
 function hit(attacker, defender, dmg, kind) {
   if (state.phase !== 'fight' || defender.ko) return false;
   if (defender === state.npc && defender.hp <= 0 && chatLightningActive()) return false; // raio zerou: espera a animação pra cair
+  if (defender === state.player && defender.hp <= 0 && tahwLightningActive()) return false; // idem no Tahw
+  if (attacker === state.player && tahwLightningActive()) return false; // eletrocutado não luta: nem impacto já agendado acerta
+  if (attacker === state.npc && chatLightningActive()) return false;
   attacker.punchT = 0.28; attacker.punchKind = kind;
   if (dist() > rangeFor(kind)) { sfx.whiff(); return false; } // longe demais: braço esticado não alcança
   if (defender.duck) { // agachado: o soco passa por cima, sem dano
@@ -520,7 +528,7 @@ function launchSpecial(attacker, defender, dmg, dur, impactDelay) {
 const playerTransforming = () => state.playerSuper && state.phase === 'fight' && state.time - state.playerSuperAt < 0.9;
 function playerPunch(kind) {
   const p = state.player;
-  if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck || p.specialT > 0 || playerTransforming()) return; // transformando: aura explodindo
+  if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck || p.specialT > 0 || playerTransforming() || tahwLightningActive()) return; // transformando/eletrocutado: parado, sem lutar
   p.block = false;
   // Chat defende de verdade agora: agacha pra desviar ou levanta a guarda
   // (dano vira chip). Forte/especial é mais difícil de esquivar, mas ele
@@ -624,6 +632,7 @@ function endRound(winner, reason) {
   state.roundWinner = winner === state.player ? 'tahw' : winner === state.npc ? 'chat' : null;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcWindupUntil = 0; // fúria acaba com o round
   state.npcLightningAt = -9; state.npcLightningUntil = 0; // animação do raio não vaza pra tela de fim
+  state.playerLightningAt = -9; state.playerLightningUntil = 0;
   // MODO SUPER fica durante a tela de fim: comemoração/derrota com aura;
   // desliga no startRound (acabou o round, volta ao normal)
   state.matchOver = state.player.wins >= 3 || state.npc.wins >= 3 || state.round >= MAX_ROUNDS;
@@ -745,6 +754,7 @@ function startRound(newMatch) {
   state.defendFxUntil = 0;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.npcLightningAt = -9; state.npcLightningUntil = 0;
+  state.playerLightningAt = -9; state.playerLightningUntil = 0;
   state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
   state.playerFace = null; state.playerFans = [];
   for (const liker of Object.values(state.likers)) liker.roundMilestones = 0; // teto de marcos 100x por round
@@ -774,6 +784,13 @@ function beginMatch(resetLikers) {
   const ranking = $('helpers-ranking');
   if (ranking) { ranking.innerHTML = ''; ranking.classList.add('hidden'); }
   $('banner').innerHTML = '';
+  // Raio guardado porque o alvo estava super/furioso entra na frente da
+  // fila da luta nova (banner + ranking + efeito contam aqui). Se o alvo
+  // estiver super/furioso de novo quando processar, guarda pra seguinte.
+  if (state.nextMatchGiftQueue.length) {
+    state.giftQueue = state.nextMatchGiftQueue.concat(state.giftQueue);
+    state.nextMatchGiftQueue = [];
+  }
   startRound(true); startMusic(); // música segue em loop (no AUTO, sem reiniciar)
 }
 // Próxima luta SÓ quando o Tahw apertar (botão, X do controle ou Enter/espaço).
@@ -862,10 +879,11 @@ function setAuto(v) {
 }
 function autoTick(dt) {
   const p = state.player, n = state.npc;
-  p.duck = state.time < state.autoDuckUntil && !p.ko && p.specialT <= 0 && !playerTransforming();
-  p.block = state.time < state.autoBlockUntil && !p.duck && p.specialT <= 0 && !playerTransforming();
-  if (p.ko || n.ko || p.specialT > 0 || playerTransforming()) return;
+  p.duck = state.time < state.autoDuckUntil && !p.ko && p.specialT <= 0 && !playerTransforming() && !tahwLightningActive();
+  p.block = state.time < state.autoBlockUntil && !p.duck && p.specialT <= 0 && !playerTransforming() && !tahwLightningActive();
+  if (p.ko || n.ko || p.specialT > 0 || playerTransforming() || tahwLightningActive()) return; // eletrocutado: AUTO também para
   if (n.hp <= 0 && chatLightningActive()) return; // raio zerou: espera ele cair
+  if (p.hp <= 0 && tahwLightningActive()) return;
   // Soco telegrafado vindo (presente/especial do Chat): decide UMA vez
   // por soco — defende/agacha na maioria (85%), mas às vezes come o golpe,
   // pra presente continuar virando o jogo mesmo no AUTO.
@@ -932,53 +950,92 @@ function activateSuper() {
   crowdExcite(0.5); crowdShout(0.8);
 }
 const LIGHTNING_DAMAGE = 30; // 3 barrinhas da barra de vida (10 segmentos de 10)
-// Animação do Chat eletrocutado (folha dele, chat-lightning1..8): guarda
-// -> dor -> raio atrás -> explosão -> voando eletrocutado -> agachando com
-// faísca -> de joelhos -> volta à guarda. ~1,6s parado, sem lutar.
+// Animações eletrocutado (folhas dele, chat-lightning1..8 e
+// tahw-lightning1..8): guarda -> dor -> raio atrás -> explosão -> voando
+// eletrocutado -> agachando com faísca -> de joelhos -> volta à guarda.
+// ~1,6s parado, sem lutar (o Tahw nem no AUTO). A folha do Tahw veio com
+// os frames em outra ordem visual e foi recortada já na ordem lógica.
 const CHAT_LIGHTNING_TIMELINE = [0.12, 0.16, 0.18, 0.22, 0.24, 0.22, 0.28, 0.18];
 const CHAT_LIGHTNING_DUR = CHAT_LIGHTNING_TIMELINE.reduce((a, b) => a + b, 0);
+const TAHW_LIGHTNING_TIMELINE = CHAT_LIGHTNING_TIMELINE; // mesma sequência/ritmo do azul
+const TAHW_LIGHTNING_DUR = CHAT_LIGHTNING_DUR;
 const chatLightningActive = () => state.phase === 'fight' && state.time < state.npcLightningUntil;
-function chatLightningFrame() { // frame 1..8 pelo tempo desde o raio
-  let t = state.time - state.npcLightningAt;
-  for (let i = 0; i < CHAT_LIGHTNING_TIMELINE.length; i++) {
-    if (t < CHAT_LIGHTNING_TIMELINE[i]) return i + 1;
-    t -= CHAT_LIGHTNING_TIMELINE[i];
+const tahwLightningActive = () => state.phase === 'fight' && state.time < state.playerLightningUntil;
+function lightningFrame(at, timeline) { // frame 1..8 pelo tempo desde o raio
+  let t = state.time - at;
+  for (let i = 0; i < timeline.length; i++) {
+    if (t < timeline[i]) return i + 1;
+    t -= timeline[i];
   }
   return 8;
 }
+function chatLightningFrame() { return lightningFrame(state.npcLightningAt, CHAT_LIGHTNING_TIMELINE); }
+function tahwLightningFrame() { return lightningFrame(state.playerLightningAt, TAHW_LIGHTNING_TIMELINE); }
+// Alvo do raio por presente e se ele está no modo que bloqueia o raio:
+// DJ Cactus mira o Chat (furioso bloqueia), Curtida Incrível mira o
+// Tahw (super bloqueia).
+const lightningTargetFor = (key) => key === 'dj_cactus' ? 'chat' : key === 'amazing_like' ? 'tahw' : null;
+const lightningBlocked = (target) => target === 'tahw' ? state.playerSuper : state.npcFurioso;
+// Raio em alvo super/furioso NÃO causa dano nem se perde: o presente
+// inteiro fica guardado pra próxima luta (beginMatch põe na frente da
+// fila; banner, ranking e time contam onde ele cair). Se na luta nova o
+// alvo estiver super/furioso de novo, guarda pra seguinte.
+function holdLightningForNextMatch(ev, target, count) {
+  const held = ev && ev.giftKey ? { ...ev, repeatCount: clamp(count || 1, 1, 10) } // combo vai junto
+    : { giftKey: target === 'tahw' ? 'amazing_like' : 'dj_cactus', giftName: target === 'tahw' ? 'Curtida Incrível' : 'DJ Cactus', from: 'Visitante', avatar: null, diamonds: 10, repeatCount: 1 };
+  if (state.nextMatchGiftQueue.length < 40) state.nextMatchGiftQueue.push(held); // teto anti-spam, igual à fila
+  showToast(target === 'tahw'
+    ? '⚡ Raio guardado pra próxima luta — você está no MODO SUPER!'
+    : '⚡ Raio guardado pra próxima luta — Chat está FURIOSO!');
+}
 // Raio de presente: desce direto em quem foi atingido, -3 barrinhas,
-// sem defesa/agachamento/escudo (é raio, não soco). No Chat toca a
-// animação eletrocutado e ele não luta durante ela; se o raio zerar a
-// vida, a queda/nocaute só vem depois que a animação termina.
-function lightningStrike(target) {
+// sem defesa/agachamento/escudo (é raio, não soco) — mas só se o alvo
+// NÃO estiver super/furioso. Toca a animação eletrocutado dos dois
+// lados e o atingido não luta durante ela; se o raio zerar a vida, a
+// queda/nocaute só vem depois que a animação termina. O presente conta
+// no ranking/time AQUI, onde o raio cai (não no banner): guardado pra
+// próxima luta, conta lá.
+function lightningStrike(target, ev) {
   const victim = target === 'tahw' ? state.player : state.npc;
   const winner = target === 'tahw' ? state.npc : state.player;
-  if (state.phase !== 'fight' || victim.ko) return;
-  if (target === 'chat' && victim.hp <= 0 && chatLightningActive()) return; // já caiu pelo raio: espera a animação
+  if (state.phase !== 'fight' || victim.ko) { // acabou no caminho: guarda pra próxima luta, sem perder
+    if (ev) holdLightningForNextMatch(ev, target);
+    return;
+  }
+  if (lightningBlocked(target)) { holdLightningForNextMatch(ev, target); return; } // super/furioso: sem dano, usado na outra luta
+  if (victim.hp <= 0) { holdLightningForNextMatch(ev, target); return; } // já zerou e espera a animação cair: não desperdiça
   state.lightningFx.push({ target, at: state.time, until: state.time + 0.55, seed: Math.random() * 100 });
   if (state.lightningFx.length > 6) state.lightningFx.splice(0, state.lightningFx.length - 6);
   sfx.thunder(); crowdExcite(0.8); crowdOoh(1); crowdShout(0.9);
   victim.hp = Math.max(0, victim.hp - LIGHTNING_DAMAGE);
   victim.hurtT = 0.45;
+  const giftEv = ev && ev.giftKey ? ev
+    : { giftKey: target === 'tahw' ? 'amazing_like' : 'dj_cactus', from: 'Visitante', avatar: null, diamonds: 10 };
+  recordHelper(giftSide(giftEv.giftKey), giftEv, 1); // conta onde caiu: ranking + time do round
+  victim.block = false; victim.blockUntil = 0; victim.duck = false; victim.duckUntil = 0;
+  victim.punchT = 0; // eletrocutado não soca nem prepara soco
   if (target === 'chat') {
     state.npcLightningAt = state.time;
     state.npcLightningUntil = state.time + CHAT_LIGHTNING_DUR;
-    victim.block = false; victim.blockUntil = 0; victim.duck = false; victim.duckUntil = 0;
-    victim.punchT = 0; state.npcWindupUntil = 0; // eletrocutado não soca nem prepara soco
-    // o relógio do round não corta a animação no meio
-    if (state.roundEndsAt < state.npcLightningUntil + 0.1) state.roundEndsAt = state.npcLightningUntil + 0.1;
-    if (victim.hp <= 0) { // zerou: cai normal DEPOIS da animação
-      const until = state.npcLightningUntil;
-      schedule(CHAT_LIGHTNING_DUR, () => {
-        if (state.phase === 'fight' && state.npc.hp <= 0 && state.npcLightningUntil === until)
-          knockOut(state.player, state.npc);
-      });
-    }
-    return;
+    state.npcWindupUntil = 0;
+  } else {
+    state.playerLightningAt = state.time;
+    state.playerLightningUntil = state.time + TAHW_LIGHTNING_DUR;
+    state.autoBlockUntil = 0; state.autoDuckUntil = 0; // AUTO não defende/agacha eletrocutado
   }
-  if (victim.hp <= 0) knockOut(winner, victim);
+  const lightningUntil = target === 'chat' ? state.npcLightningUntil : state.playerLightningUntil;
+  // o relógio do round não corta a animação no meio
+  if (state.roundEndsAt < lightningUntil + 0.1) state.roundEndsAt = lightningUntil + 0.1;
+  if (victim.hp <= 0) { // zerou: cai normal DEPOIS da animação
+    const until = lightningUntil;
+    schedule(target === 'chat' ? CHAT_LIGHTNING_DUR : TAHW_LIGHTNING_DUR, () => {
+      const stillUntil = target === 'chat' ? state.npcLightningUntil : state.playerLightningUntil;
+      if (state.phase === 'fight' && victim.hp <= 0 && stillUntil === until)
+        knockOut(winner, victim);
+    });
+  }
 }
-function applyGift(key, diamonds) {
+function applyGift(key, diamonds, ev) {
   const p = state.player, n = state.npc;
   switch (key) {
     // 💚 ajudam o Tahw
@@ -987,12 +1044,12 @@ function applyGift(key, diamonds) {
     case 'love_you': p.hp = Math.min(100, p.hp + 8); sfx.heal(); break;
     case 'heart_hands': state.playerFastUntil = state.time + 8; break; // anda e soca rápido
     case 'heart': p.hp = Math.min(100, p.hp + 22); sfx.heal(); activateSuper(); break; // Coração (10): cura grande + MODO SUPER
-    case 'dj_cactus': scheduleGift(0.65, { type: 'lightning', target: 'chat' }); break; // raio no Chat: -3 barrinhas
+    case 'dj_cactus': scheduleGift(0.65, { type: 'lightning', target: 'chat', ev: ev ? { ...ev, repeatCount: 1 } : null }); break; // raio no Chat: -3 barrinhas (furioso: guardado pra próxima luta)
     // 😈 ajudam o Chat
     case 'rose': giftPunch(0.8, 'strong'); break;
     case 'gg': [0.8, 1.3, 1.8].forEach(t => giftPunch(t, 'fast')); break;
     case 'mini_dino': activateFurioso(); n.special = Math.min(100, n.special + 50); break;
-    case 'amazing_like': scheduleGift(0.65, { type: 'lightning', target: 'tahw' }); break; // raio no Tahw: -3 barrinhas
+    case 'amazing_like': scheduleGift(0.65, { type: 'lightning', target: 'tahw', ev: ev ? { ...ev, repeatCount: 1 } : null }); break; // raio no Tahw: -3 barrinhas (super: guardado pra próxima luta)
     case 'donut': n.hp = Math.min(100, n.hp + 22); sfx.heal(); break;
     default: { // fora dos 10: simples, pelo valor, sem anunciar na legenda
       const coins = diamonds || 1;
@@ -1096,6 +1153,13 @@ function renderHelpersRanking() {
   box.classList.remove('hidden');
 }
 function enqueueGift(ev) {
+  // Raio que chega com o alvo já super/furioso guarda pra próxima luta
+  // na hora, mesmo com banner ocupado ou na tela de fim do round.
+  const lightningTarget = lightningTargetFor(ev.giftKey);
+  if (lightningTarget && lightningBlocked(lightningTarget)) {
+    holdLightningForNextMatch(ev, lightningTarget, clamp(ev.repeatCount || 1, 1, 10));
+    return;
+  }
   if (state.giftQueue.length > 40) return; // anti-spam: fila com teto
   state.giftQueue.push(ev);
   // Chegou no fim (comemoração/cartão/menu): avisa que ficou guardado e
@@ -1113,8 +1177,17 @@ function processGiftQueue() {
   const g = GIFTS[ev.giftKey] || { emoji: '🎁', label: 'Presente', desc: 'ajudou o Chat — defenda!' };
   const side = giftSide(ev.giftKey);
   const count = clamp(ev.repeatCount || 1, 1, 10); // combo conta, com teto
+  // Raio com o alvo super/furioso: nem banner nem ranking agora — o
+  // presente inteiro (combo junto) fica guardado pra próxima luta.
+  const lightningTarget = lightningTargetFor(ev.giftKey);
+  if (lightningTarget && lightningBlocked(lightningTarget)) {
+    holdLightningForNextMatch(ev, lightningTarget, count);
+    return;
+  }
   state.bannerActive = true;
-  recordHelper(side, ev, count);
+  // Raio conta no ranking/time onde ele CAI (lightningStrike), pra
+  // presente guardado contar na próxima luta; os demais contam aqui.
+  if (!lightningTarget) recordHelper(side, ev, count);
   const banner = $('banner');
   const avatar = ev.avatar
     ? '<img class="avatar" src="' + ev.avatar.replace(/"/g, '') + '" alt="">'
@@ -1138,8 +1211,8 @@ function processGiftQueue() {
   }
   for (let i = 0; i < count; i++) {
     const key = ev.giftKey, dia = ev.diamonds;
-    if (i === 0) applyGift(key, dia);
-    else scheduleGift(i * 0.9, { type: 'apply', key, diamonds: dia });
+    if (i === 0) applyGift(key, dia, ev);
+    else scheduleGift(i * 0.9, { type: 'apply', key, diamonds: dia, ev: { ...ev, repeatCount: 1 } });
   }
   state.bannerUntil = state.time + BANNER_SECONDS; // ~5s; a fila espera um por vez
 }
@@ -1763,6 +1836,23 @@ function tahwSuperSprite(name) {
   const im = tahwSuperSprites[name];
   return im && im.complete && im.naturalWidth ? im : null;
 }
+// Tahw eletrocutado (Curtida Incrível): folha dele recortada sem borda
+// branca (conferido em fundo escuro e claro, bolsão branco entre os
+// braços removido), canvas 384x384, pés em y=372, centro do corpo em
+// x=192 — igual ao Chat eletrocutado, sem espelhar (ele encara a direita).
+// Frames já na ordem lógica: guarda -> dor -> raio atrás -> explosão ->
+// voando -> agachando com faísca -> de joelhos -> guarda.
+const tahwLightningSprites = {};
+for (let i = 1; i <= 8; i++) {
+  const im = new Image();
+  im.src = 'img/tahw-lightning' + i + '.png';
+  tahwLightningSprites[i] = im;
+}
+function tahwLightningSprite() {
+  if (!tahwLightningActive()) return null;
+  const im = tahwLightningSprites[tahwLightningFrame()];
+  return im && im.complete && im.naturalWidth ? im : null; // sem sprite, volta o Tahw normal
+}
 // Comemorações finais novas (folhas de fundo branco que ele mandou,
 // recortadas sem franja branca/clara — conferido em fundo escuro e claro,
 // bolsões brancos entre pernas removidos): ARARA (agacha, pula, explode em
@@ -1821,11 +1911,12 @@ function drawTahwSprite(f, floorY) {
   // perdeu o round (sem acabar a partida): cai no chão e levanta pro próximo
   const roundLost = state.phase === 'ko' && !state.matchOver && state.roundWinner === 'chat';
   const matchCeleb = celebrating && !f.ko && state.phase === 'ko' && state.matchOver;
+  const lightningIm = tahwLightningSprite(); // eletrocutado: animação manda no desenho (por cima até do super, se ele ativar no meio)
   // comemoração da sequência (arara/trono/selfie); no super, a comemoração é a do super
   const celebIm = matchCeleb && !state.playerSuper && state.celebStyle !== 'pulando'
     ? tahwCelebSprite(state.celebStyle, state.time - state.koAt) : null;
   const jump = celebrating && !celebIm ? Math.abs(Math.sin((state.time - state.koAt) * 6.2)) : 0;
-  const bob = defeated || roundLost || f.specialT > 0 || playerTransforming() || celebIm ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
+  const bob = defeated || roundLost || f.specialT > 0 || playerTransforming() || celebIm || lightningIm ? 0 : f.ko ? 0 : matchCeleb ? -jump * 10 * s // frames já pulam
     : celebrating ? -jump * 26 * s
     : f.duck || f.duckAnim > 0 ? 0 // agachando/levantando: pés plantados no chão
     : tired ? 2.2 * u : Math.sin(state.time * 5 + f.bobSeed) * 2.2 * s;
@@ -1892,7 +1983,7 @@ function drawTahwSprite(f, floorY) {
     else sname = Math.floor(state.time * 2.2) % 2 ? 'idle2' : 'idle'; // guarda com aura pulsando
     superIm = tahwSuperSprite(sname); // sem sprite, volta o Tahw normal
   }
-  const im = celebIm || superIm || tahwSprite(name) || idle;
+  const im = lightningIm || celebIm || superIm || tahwSprite(name) || idle;
   ctx.save();
   ctx.translate(f.x * W, floorY);
   // sombra no chão (encolhe quando ele pula comemorando)
@@ -1907,32 +1998,34 @@ function drawTahwSprite(f, floorY) {
     ctx.rotate(Math.sin((state.time - state.koAt) * 6.2) * 0.045);
   }
   // escudo da Bengala Doce / aura de rápido, ao redor do sprite
-  if (!f.ko && state.time < state.playerShieldUntil) {
+  if (!f.ko && !lightningIm && state.time < state.playerShieldUntil) {
     const pulse = 0.20 + Math.sin(state.time * 8) * 0.06;
     ctx.fillStyle = 'rgba(41,182,246,' + pulse.toFixed(3) + ')';
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(129,212,250,0.9)'; ctx.lineWidth = Math.max(2, 0.5 * u);
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.6 * u, 16.2 * u, 0, 0, Math.PI * 2); ctx.stroke();
-  } else if (!f.ko && !superIm && !celebIm && state.time < state.playerFastUntil) { // aura do super já vem no sprite
+  } else if (!f.ko && !superIm && !celebIm && !lightningIm && state.time < state.playerFastUntil) { // aura do super já vem no sprite
     const pulse = 0.13 + Math.sin(state.time * 10) * 0.05;
     ctx.fillStyle = 'rgba(0,230,118,' + pulse.toFixed(3) + ')';
     ctx.beginPath(); ctx.ellipse(-1 * u, -15 * u, 9.2 * u, 15.8 * u, 0, 0, Math.PI * 2); ctx.fill();
   }
-  const isSpecial = !celebIm && name.indexOf('special') === 0 && im.width > 288; // canvas largo: fogo tem espaço
-  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm ? 1.06 : 1);
+  const isSpecial = !celebIm && !lightningIm && name.indexOf('special') === 0 && im.width > 288; // canvas largo: fogo tem espaço
+  const destH = 31 * u * (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm && !lightningIm ? 1.06 : 1);
   const destW = destH * im.width / 256;
-  const squash = tired && !defeated && !superIm && !celebIm ? 0.92 : 1;
+  const squash = tired && !defeated && !superIm && !celebIm && !lightningIm ? 0.92 : 1;
   // super: canvas 448x320, pés em y=310; arara/trono/selfie: 448x384, pés em y=374;
-  // os dois com âncora no centro horizontal do canvas
-  const drawY = bob - destH * (celebIm ? 374 / 256 : superIm ? 310 / 256 : squash * 248 / 256);
-  const drawX = celebIm || superIm ? -(im.width / 2) * (31 / 256) * u : (isSpecial ? -12.1 : -11) * u;
+  // eletrocutado: canvas 384x384 (raio tem altura), pés em y=372;
+  // todos com âncora no centro horizontal do canvas
+  const destDrawH = lightningIm ? destH * im.height / 256 : destH * (celebIm || superIm ? im.height / 256 : squash);
+  const drawY = bob - (lightningIm ? destDrawH * 372 / 384 : destH * (celebIm ? 374 / 256 : superIm ? 310 / 256 : squash * 248 / 256));
+  const drawX = lightningIm ? -23.25 * u : celebIm || superIm ? -(im.width / 2) * (31 / 256) * u : (isSpecial ? -12.1 : -11) * u;
   ctx.imageSmoothingEnabled = false; // pixel art nítida
-  if (!superIm && !celebIm && f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) {
+  if (!superIm && !celebIm && !lightningIm && f.hurtT > 0 && !f.block && !defeated && !roundLost && f.specialT <= 0 && Math.floor(state.time * 18) % 2 === 0) { // no raio a animação já mostra
     ctx.filter = 'brightness(2.2) saturate(0.2)'; // piscada de dano
   }
-  ctx.drawImage(im, drawX, drawY, destW, destH * (celebIm || superIm ? im.height / 256 : squash));
+  ctx.drawImage(im, drawX, drawY, destW, destDrawH);
   ctx.filter = 'none';
-  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm) { // rastro dourado (só sem sprite de especial)
+  if (f.punchKind === 'special' && f.punchT > 0 && !isSpecial && !superIm && !celebIm && !lightningIm) { // rastro dourado (só sem sprite de especial)
     px(11 * u, -20.5 * u + bob, 8 * u, 1.8 * u, 'rgba(255,213,79,0.85)');
     px(18.6 * u, -22.5 * u + bob, 2.2 * u, 6.4 * u, 'rgba(255,213,79,0.9)');
   }
@@ -2048,7 +2141,7 @@ function drawChatSprite(f, floorY) {
   // FURIOSO (Mini Dino): luta com os sprites de aura azul até o round
   // acabar; na ativação, sequência de transformação (aura explodindo).
   let furiosoIm = null;
-  if (!f.ko && !lightningIm && state.npcFurioso && state.phase === 'fight' && !defeated && !roundLost && !matchCeleb && !tired) { // raio por cima da aura: eletrocutado primeiro
+  if (!f.ko && !lightningIm && state.npcFurioso && state.phase === 'fight' && !defeated && !roundLost && !matchCeleb && !tired) { // eletrocutado primeiro (raio novo em furioso fica guardado pra próxima luta)
     const ft = state.time - state.npcFuriosoAt;
     let fname;
     if (ft < 0.9) fname = 'transform' + (1 + Math.min(4, Math.floor(ft / 0.9 * 5)));
@@ -2695,6 +2788,7 @@ function periodicCleanup() {
   if (state.giftQueue.length > 41) state.giftQueue.length = 41;
   if (state.likeCelebrationQueue.length > 6) state.likeCelebrationQueue.length = 6;
   if (state.deferredGiftActions.length > SCRIPT_MAX) state.deferredGiftActions.length = SCRIPT_MAX;
+  if (state.nextMatchGiftQueue.length > 40) state.nextMatchGiftQueue.length = 40; // raio guardado pra próxima luta, com teto
   state.lightningFx = state.lightningFx.filter(fx => state.time < fx.until);
   const nowMs = performance.now();
   autoTapTimes = autoTapTimes.filter(t => nowMs - t < 700);
@@ -2770,14 +2864,14 @@ function frame(now) {
     }
     if (state.time >= nextCleanupAt) { nextCleanupAt = state.time + 60; periodicCleanup(); }
     if (state.phase === 'fight') {
-      p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0 && !playerTransforming(); // agachado desvia, mas não anda nem soca
-      p.block = input.block && !p.duck && p.specialT <= 0 && !playerTransforming();
+      p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0 && !playerTransforming() && !tahwLightningActive(); // agachado desvia, mas não anda nem soca; eletrocutado nem agacha
+      p.block = input.block && !p.duck && p.specialT <= 0 && !playerTransforming() && !tahwLightningActive();
       n.duck = state.time < n.duckUntil && !n.ko;
       if (state.auto) autoTick(dt); // 🤖 IA assume andar/defender/agachar/socar/especial
       else {
         // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
         const move = toFrac(Math.max(state.time < state.playerFastUntil ? 22.7 : 15, state.playerSuper ? 18.8 : 0)) * dt; // super anda um pouco mais rápido
-        if (!p.block && !p.duck && p.specialT <= 0 && !playerTransforming()) { // parado no especial/transformação
+        if (!p.block && !p.duck && p.specialT <= 0 && !playerTransforming() && !tahwLightningActive()) { // parado no especial/transformação/eletrocutado
           if (input.left) p.x -= move;
           if (input.right) p.x += move;
         }
