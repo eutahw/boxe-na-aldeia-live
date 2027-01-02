@@ -22,7 +22,9 @@
  * A ou Select do controle): IA controla o Tahw (anda, soca, defende,
  * agacha e usa o especial) e as partidas recomeçam sozinhas pra deixar
  * lutando a noite toda; presentes/curtidas seguem valendo e o pause
- * continua. Sem presente a luta é disputada: o Chat defende/agacha mais,
+ * continua. Nenhum texto/ícone de AUTO fica na tela durante a luta ou
+ * nos cartões — só o toast na hora de ativar/desativar. Sem presente a
+ * luta é disputada: o Chat defende/agacha mais,
  * lê soco repetido e fica mais forte quando está atrás no placar/vida
  * (e alivia quando está na frente), pra partida chegar no 5º round com
  * frequência; presente continua virando o jogo.
@@ -33,6 +35,9 @@
  * Espaçamento da luta: distância mínima corporal entre os lutadores
  * (nunca um por cima do outro) e alcance do soco pelo braço esticado
  * do sprite — os golpes acertam frente a frente, sem colar os corpos.
+ * No fim de cada round, o cartão da pausa mostra o time vencedor
+ * ("TAHW/CHAT e seu time VENCEU ESSE ROUND") com foto/nome de quem
+ * presenteou aquele lado naquele round; sem presenteador, só o lutador.
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
  * e a próxima luta só começa quando o Tahw apertar o botão — no AUTO,
  * recomeça sozinha depois do cartão/ranking.
@@ -168,6 +173,7 @@ const state = {
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
   helpers: { tahw: {}, chat: {} }, // ranking da partida: quem mais ajudou cada lado
+  roundHelpers: { tahw: {}, chat: {} }, // presenteadores do round atual, pro time vencedor no cartão
   likers: {}, // curtidas por pessoa na partida: nome/foto + total de cada conta
   likeCelebration: null, likeCelebrationQueue: [], // marco de 100x da mesma pessoa, um por vez
   roundEndsAt: 0, matchOver: false, endReason: '', roundWinner: null, crowdHeat: 0, confetti: [], nextCelebFx: 0,
@@ -669,22 +675,27 @@ function endRound(winner, reason) {
     spawnConfetti(36);
   }
   const score = 'TAHW ' + state.player.wins + ' x ' + state.npc.wins + ' CHAT';
+  // Time do round: quem presenteou o lado vencedor NESTE round entra com
+  // foto/nome no cartão da pausa que já existe (sem travar o ritmo).
+  // Sem presenteador, o título fica só com o lutador.
+  const roundTeam = winner ? topRoundHelpers(state.roundWinner) : [];
   if (state.matchOver) {
     const champ = state.player.wins > state.npc.wins ? '🏆 TAHW CAMPEÃO DA LUTA!'
       : state.npc.wins > state.player.wins ? '💥 CHAT CAMPEÃO DA LUTA!' : '🤝 LUTA EMPATADA!';
     $('ko-title').textContent = champ;
     $('ko-sub').textContent = 'Fim da partida (melhor de ' + MAX_ROUNDS + ') • Placar final: ' + score;
-    $('ko-next').textContent = state.auto
-      ? '🤖 AUTO ligado: a próxima luta começa sozinha já já...'
-      : 'A próxima luta só começa quando você apertar:';
+    $('ko-next').textContent = ''; // sem indicação de AUTO no cartão: só o botão
   } else {
     $('ko-title').textContent = !winner ? '🤝 ROUND EMPATADO!'
-      : winner === state.player ? '🏆 TAHW VENCEU O ROUND!' : '💥 CHAT VENCEU O ROUND!';
+      : winner === state.player
+        ? (roundTeam.length ? '🏆 TAHW e seu time VENCEU ESSE ROUND!' : '🏆 TAHW VENCEU O ROUND!')
+        : (roundTeam.length ? '💥 CHAT e seu time VENCEU ESSE ROUND!' : '💥 CHAT VENCEU O ROUND!');
     $('ko-sub').textContent = (reason === 'nocaute' ? 'Nocaute' : 'Fim do tempo — mais vida vence') +
       ' no round ' + state.round + '/' + MAX_ROUNDS + ' • Placar: ' + score;
     $('ko-next').textContent = 'Próximo round já já...';
   }
   $('next-match-btn').classList.toggle('hidden', !state.matchOver); // botão só no fim da partida
+  renderRoundTeam(roundTeam); // foto/nome do time vencedor do round
   renderHelpersRanking(); // ranking de quem mais ajudou/atrapalhou (só no fim da partida)
   // Cartão só depois da animação inteira dos personagens: na luta final a
   // derrota leva ~5,5s (cansado -> joelhos -> caído -> sentado/deitado) e a
@@ -703,6 +714,9 @@ function startRound(newMatch) {
   for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.blockUntil = 0; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
   state.lastPlayerPunch = ''; state.playerPunchRepeat = 0; // leitura do soco repetido zera a cada round
   state.roundWinner = null; state.celebStyle = 'pulando';
+  state.roundHelpers = { tahw: {}, chat: {} }; // time do round zera: presente guardado conta no round em que ativar
+  const roundTeamBox = $('round-team');
+  if (roundTeamBox) { roundTeamBox.innerHTML = ''; roundTeamBox.classList.add('hidden'); }
   state.confetti = [];
   // largada frente a frente, um pouco fora do alcance: precisam avançar
   const startDist = clamp(rangeFor('strong') * 1.35, minGap() * 1.15, 0.52);
@@ -833,17 +847,16 @@ function aiTick(dt) {
 // ou Select do controle (toast confirma). Presentes e curtidas continuam
 // entrando normal; pause continua valendo (o relógio congela, então nada
 // anda pausado). Desligar volta ao manual na hora, sem prender defesa.
+// Nenhum texto/ícone de AUTO fica na tela durante a luta ou nos cartões:
+// o único aviso é o toast na hora de ativar/desativar.
 function setAuto(v) {
   state.auto = !!v;
   if (!state.auto) {
     state.autoBlockUntil = 0; state.autoDuckUntil = 0; state.autoRetreatUntil = 0;
     state.autoRestartAt = Infinity;
-    if (state.phase === 'ko' && state.matchOver)
-      $('ko-next').textContent = 'A próxima luta só começa quando você apertar:';
   } else if (state.phase === 'ko' && state.matchOver) {
     // ligou já na tela final: mostra o cartão/ranking um pouco e recomeça
     state.autoRestartAt = Math.max(state.endCardAt + 4, state.time + 3);
-    $('ko-next').textContent = '🤖 AUTO ligado: a próxima luta começa sozinha já já...';
   }
   showToast(state.auto ? '🤖 AUTO ligado — Tahw lutando sozinho!' : '🎮 AUTO desligado — controle manual');
 }
@@ -990,11 +1003,12 @@ function applyGift(key, diamonds) {
   }
 }
 function giftSide(key) { return GIFTS[key] ? GIFTS[key].side : 'chat'; }
-// Ranking da partida: conta presentes e moedas por pessoa, por lado ajudado.
+// Ranking da partida + time do round: conta presentes e moedas por
+// pessoa, por lado ajudado. O presente conta onde ele ATIVA (presente
+// guardado no fim entra no time/ranking do round/luta seguinte).
 const HELPERS_MAX = 120; // teto de presenteadores guardados por lado/partida
-function recordHelper(side, ev, count) {
+function addHelper(book, ev, count) {
   const from = ev.from || 'Visitante';
-  const book = state.helpers[side];
   if (!book[from]) {
     const names = Object.keys(book);
     if (names.length >= HELPERS_MAX) { // sai quem menos ajudou (ranking é top 5)
@@ -1008,9 +1022,45 @@ function recordHelper(side, ev, count) {
   book[from].gifts += count;
   book[from].coins += (ev.diamonds || (GIFTS[ev.giftKey] ? GIFTS[ev.giftKey].coins : 1)) * count;
 }
+function recordHelper(side, ev, count) {
+  addHelper(state.helpers[side], ev, count); // partida inteira (ranking final)
+  addHelper(state.roundHelpers[side], ev, count); // só este round (time vencedor)
+}
 function topHelpers(side) {
   return Object.values(state.helpers[side])
     .sort((a, b) => b.coins - a.coins || b.gifts - a.gifts).slice(0, 5);
+}
+function topRoundHelpers(side) {
+  if (!side) return [];
+  return Object.values(state.roundHelpers[side])
+    .sort((a, b) => b.coins - a.coins || b.gifts - a.gifts);
+}
+function helperAvatarHtml(h) {
+  return h.avatar
+    ? '<img class="helper-avatar" src="' + h.avatar.replace(/"/g, '') + '" alt="">'
+    : '<span class="helper-avatar">' + escapeHtml((h.from || '?').trim().charAt(0).toUpperCase() || '?') + '</span>';
+}
+const ROUND_TEAM_MAX = 8; // foto/nome no cartão sem estourar a tela; resto vira "+N"
+// Time vencedor do round no cartão da pausa que já existe (1,6s entre
+// rounds; no fim da partida, junto do campeão/ranking): foto + nome de
+// quem presenteou o lado vencedor neste round. Sem presenteador ou em
+// empate, nada aqui — o título fica só com o lutador.
+function renderRoundTeam(team) {
+  const box = $('round-team');
+  if (!box) return;
+  if (!state.roundWinner || !team.length) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  const side = state.roundWinner;
+  const shown = team.slice(0, ROUND_TEAM_MAX);
+  const extra = team.length - shown.length;
+  const heading = state.matchOver
+    ? (side === 'tahw' ? '🏆 TAHW e seu time VENCEU ESSE ROUND!' : '💥 CHAT e seu time VENCEU ESSE ROUND!')
+    : 'Time que ajudou nesse round:';
+  box.innerHTML = '<h2>' + heading + '</h2><div class="round-team-list">' +
+    shown.map(h => '<span class="round-team-member">' + helperAvatarHtml(h) +
+      '<span class="round-team-name">' + escapeHtml(h.from) + '</span></span>').join('') +
+    (extra > 0 ? '<span class="round-team-member round-team-extra">+' + extra + '</span>' : '') +
+    '</div>';
+  box.className = side; // cor do lado vencedor (verde Tahw / laranja Chat)
 }
 // Lista de quem mais ajudou, na tela final de campeão (foto + nome).
 // Se ninguém mandou presente, não mostra nada.
@@ -1023,9 +1073,7 @@ function renderHelpersRanking() {
   if (!box) return;
   const tahw = topHelpers('tahw'), chat = topHelpers('chat'), likers = topLikers();
   if (!state.matchOver || (!tahw.length && !chat.length && !likers.length)) { box.innerHTML = ''; box.classList.add('hidden'); return; }
-  const avatarHtml = (h) => h.avatar
-    ? '<img class="helper-avatar" src="' + h.avatar.replace(/"/g, '') + '" alt="">'
-    : '<span class="helper-avatar">' + escapeHtml((h.from || '?').trim().charAt(0).toUpperCase() || '?') + '</span>';
+  const avatarHtml = helperAvatarHtml;
   const col = (title, list, cls) => '<div class="helpers-col ' + cls + '"><h3>' + title + '</h3>' +
     (list.length ? list.map((h, i) =>
       '<div class="helper-row"><span class="helper-pos">' + (i + 1) + 'º</span>' + avatarHtml(h) +
@@ -1275,7 +1323,7 @@ $('sound-toggle').onclick = () => {
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); beginMatch(false); if (state.auto) showToast('🤖 AUTO ligado — Tahw lutando sozinho!'); }; // curtidas de antes do LUTAR contam pra plateia; música só começa aqui (interação)
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); beginMatch(false); }; // curtidas de antes do LUTAR contam pra plateia; música só começa aqui (interação); AUTO sem aviso aqui, só no ativar/desativar
 // AUTO sem botão visível: 3 toques rápidos na tela ligam/desligam
 // (fora dos botões arcade/pause, campos e painel de teste, pra não
 // disparar socando). Tecla A e Select também valem.

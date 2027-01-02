@@ -65,6 +65,19 @@ html,body{width:100%;height:100%;overflow:hidden;background:#160a2e;font-family:
   .card{padding:14px 20px}.subtitle{font-size:14px}
 }
 
+/* time vencedor do round: foto/nome de quem presenteou o lado que venceu */
+#round-team{margin:12px 0 4px}
+#round-team h2{font-size:17px;color:#ffd54f;text-align:center;margin-bottom:9px}
+#round-team.tahw h2{color:#69f0ae}
+#round-team.chat h2{color:#ffab91}
+.round-team-list{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.round-team-member{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.08);border:2px solid rgba(255,213,79,.55);border-radius:999px;padding:3px 11px 3px 3px;font-weight:800;font-size:13px;max-width:100%}
+#round-team.tahw .round-team-member{border-color:rgba(105,240,174,.7)}
+#round-team.chat .round-team-member{border-color:rgba(255,171,145,.7)}
+.round-team-member .helper-avatar{width:32px;height:32px}
+.round-team-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px}
+.round-team-extra{padding:8px 12px;color:#ffe082}
+
 /* ranking de quem mais ajudou, na tela final de campeão */
 #helpers-ranking{margin:14px 0 4px;text-align:left}
 #helpers-ranking h2{font-size:20px;color:#ffd54f;text-align:center;margin-bottom:10px}
