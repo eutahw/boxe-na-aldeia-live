@@ -13,8 +13,12 @@
  * Chat caindo) e levanta pro próximo. Banner de presente fica ~5s na tela.
  * Presentes com imagem real (PNGs que ele mandou): Rosa, GG, Mini Dino,
  * Donut e Capivara; Bengala Doce, Amo você e Mãos coração seguem emoji.
- * Legenda num quadrado só do lado direito, com as duas listas separadas
- * dentro dele (títulos TE AJUDAM / AJUDAM O CHAT), em zona segura.
+ * Legenda num quadrado só do lado direito, logo abaixo da barrinha do
+ * Chat/HUD e um pouco maior pra quem assiste ler, com as duas listas
+ * separadas dentro dele (títulos TE AJUDAM / AJUDAM O CHAT).
+ * Modo AUTO opcional: IA controla o Tahw (anda, soca, defende, agacha e
+ * usa o especial) e as partidas recomeçam sozinhas pra deixar lutando a
+ * noite toda; presentes/curtidas seguem valendo e o pause continua.
  * Os DOIS lutadores são sprites dele (Tahw vermelho, Chat azul espelhado).
  * Agachar desvia do soco (X do controle / ↓ / botão na tela), com a
  * animação dele abaixando/levantando (tahw-duck1..8); o Chat também
@@ -23,7 +27,8 @@
  * (nunca um por cima do outro) e alcance do soco pelo braço esticado
  * do sprite — os golpes acertam frente a frente, sem colar os corpos.
  * No fim da partida, ranking de quem mais ajudou/atrapalhou (foto/nome)
- * e a próxima luta só começa quando o Tahw apertar o botão.
+ * e a próxima luta só começa quando o Tahw apertar o botão — no AUTO,
+ * recomeça sozinha depois do cartão/ranking.
  * Torcida ambiente sobe com os golpes. Sete arenas de fundo (azul neon,
  * aldeia no pôr do sol, noite de lua cheia, mata de dia, galpão urbano,
  * templo de pedra e subaquática; imagens dele), sorteadas a cada round
@@ -144,7 +149,8 @@ const state = {
   celebStyle: 'pulando', // comemoração final do Tahw em sequência: pulando -> arara -> trono -> selfie (super mantém a dele)
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
-  aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0'
+  aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0',
+  auto: false, autoNext: 0, autoBlockUntil: 0, autoDuckUntil: 0, autoRetreatUntil: 0, autoRestartAt: Infinity // 🤖 AUTO: IA no Tahw + próxima luta sozinha
 };
 const input = { left: false, right: false, block: false, duck: false };
 const MAX_ROUNDS = 5, ROUND_TIME = 60; // melhor de 5, 60s por round
@@ -528,7 +534,9 @@ function endRound(winner, reason) {
       : state.npc.wins > state.player.wins ? '💥 CHAT CAMPEÃO DA LUTA!' : '🤝 LUTA EMPATADA!';
     $('ko-title').textContent = champ;
     $('ko-sub').textContent = 'Fim da partida (melhor de ' + MAX_ROUNDS + ') • Placar final: ' + score;
-    $('ko-next').textContent = 'A próxima luta só começa quando você apertar:';
+    $('ko-next').textContent = state.auto
+      ? '🤖 AUTO ligado: a próxima luta começa sozinha já já...'
+      : 'A próxima luta só começa quando você apertar:';
   } else {
     $('ko-title').textContent = !winner ? '🤝 ROUND EMPATADO!'
       : winner === state.player ? '🏆 TAHW VENCEU O ROUND!' : '💥 CHAT VENCEU O ROUND!';
@@ -547,6 +555,9 @@ function endRound(winner, reason) {
   // arara/trono/selfie: sequência inteira antes do cartão, espera um tiquinho mais
   const celebWait = state.celebStyle === 'arara' || state.celebStyle === 'trono' || state.celebStyle === 'selfie' ? 6.4 : 6;
   state.endCardAt = state.time + (state.matchOver ? celebWait : 1.6);
+  // AUTO: depois da animação + ~4s de cartão/ranking, a próxima luta
+  // começa sozinha (a noite toda). Manual continua esperando o botão.
+  state.autoRestartAt = state.matchOver && state.auto ? state.endCardAt + 4 : Infinity;
 }
 function startRound() {
   for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
@@ -558,6 +569,8 @@ function startRound() {
   state.player.special = Math.min(state.player.special, 60);
   state.npc.special = Math.min(state.npc.special, 60);
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
+  state.autoNext = state.time + 0.8; state.autoBlockUntil = 0; state.autoDuckUntil = 0;
+  state.autoRetreatUntil = 0; state.autoRestartAt = Infinity; // AUTO segue ligado entre rounds/partidas
   state.npcWindupUntil = 0; state.defendFxUntil = 0;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
@@ -624,6 +637,81 @@ function aiTick(dt) {
       state.npcWindupUntil = Math.max(state.npcWindupUntil, state.time + 0.8);
       schedule(0.8, () => npcPunch('special')); // telegrafado: dá pra defender
     }
+  }
+}
+
+// ------------------------------------------------------------- modo AUTO
+// IA controla o Tahw pra deixar lutando a noite toda: aproxima, soca
+// (rápido/forte), defende ou agacha do soco telegrafado de presente/
+// especial, recua às vezes e dispara o especial quando a barrinha enche.
+// Presentes e curtidas continuam entrando normal; pause continua valendo
+// (o relógio congela, então nada anda pausado). Desligar volta ao manual
+// na hora, sem prender defesa/agachamento.
+function setAuto(v) {
+  state.auto = !!v;
+  if (!state.auto) {
+    state.autoBlockUntil = 0; state.autoDuckUntil = 0; state.autoRetreatUntil = 0;
+    state.autoRestartAt = Infinity;
+    if (state.phase === 'ko' && state.matchOver)
+      $('ko-next').textContent = 'A próxima luta só começa quando você apertar:';
+  } else if (state.phase === 'ko' && state.matchOver) {
+    // ligou já na tela final: mostra o cartão/ranking um pouco e recomeça
+    state.autoRestartAt = Math.max(state.endCardAt + 4, state.time + 3);
+    $('ko-next').textContent = '🤖 AUTO ligado: a próxima luta começa sozinha já já...';
+  }
+  updateAutoUi();
+  if (state.phase !== 'menu')
+    showToast(state.auto ? '🤖 AUTO ligado — Tahw lutando sozinho!' : '🎮 AUTO desligado — controle manual');
+}
+function updateAutoUi() {
+  const btn = $('auto-btn'), toggle = $('auto-toggle');
+  if (btn) {
+    btn.classList.toggle('on', state.auto);
+    btn.textContent = state.auto ? '🤖 AUTO' : '🤖';
+    btn.title = state.auto ? 'Desligar modo automático' : 'Ligar modo automático (Tahw luta sozinho)';
+  }
+  if (toggle) {
+    toggle.classList.toggle('on', state.auto);
+    toggle.textContent = state.auto
+      ? '🤖 MODO AUTO: ligado — ele luta sozinho a noite toda'
+      : '🤖 MODO AUTO: desligado — ele luta sozinho a noite toda';
+  }
+}
+function autoTick(dt) {
+  const p = state.player, n = state.npc;
+  p.duck = state.time < state.autoDuckUntil && !p.ko && p.specialT <= 0 && !playerTransforming();
+  p.block = state.time < state.autoBlockUntil && !p.duck && p.specialT <= 0 && !playerTransforming();
+  if (p.ko || n.ko || p.specialT > 0 || playerTransforming()) return;
+  // soco telegrafado vindo (presente/especial do Chat): levanta a guarda
+  // ou agacha pra desviar, segurando até passar o impacto
+  const winding = state.time < state.npcWindupUntil && dist() <= rangeFor('strong') * 1.25;
+  if (winding && !p.duck && !p.block) {
+    if (Math.random() < 0.35) state.autoDuckUntil = state.npcWindupUntil + 0.25;
+    else state.autoBlockUntil = state.npcWindupUntil + 0.25;
+    p.duck = state.time < state.autoDuckUntil;
+    p.block = !p.duck && state.time < state.autoBlockUntil;
+  }
+  if (p.duck || p.block) return; // defendendo/agachado: parado, igual manual
+  // especial cheio: dispara quando tá perto o bastante (ele avança no soco)
+  if (p.special >= 100 && p.cool <= 0 && dist() <= rangeFor('special') * 1.5) {
+    playerPunch('special');
+    state.autoNext = state.time + 1;
+    return;
+  }
+  // movimento: mesma velocidade do manual (Mãos coração/super incluídos)
+  const move = toFrac(Math.max(state.time < state.playerFastUntil ? 22.7 : 15, state.playerSuper ? 18.8 : 0)) * dt;
+  if (state.time < state.autoRetreatUntil) p.x -= move; // recua um tiquinho depois de socar
+  else if (dist() > rangeFor('fast') * 0.98) p.x += move; // aproxima até a distância de golpe
+  else if (dist() <= minGap() * 1.03 && Math.random() < dt * 0.2) {
+    state.autoRetreatUntil = state.time + 0.3; // colado demais: abre espaço às vezes
+  }
+  // soca no ritmo dele, sem metralhar: rápido na maioria, forte às vezes;
+  // Chat agachado esquivando = espera levantar em vez de gastar o soco
+  if (state.time >= state.autoNext && dist() <= rangeFor('strong') && !n.duck) {
+    const fast = state.time < state.playerFastUntil;
+    state.autoNext = state.time + (fast || state.playerSuper ? 0.42 : 0.58) * (0.75 + Math.random() * 0.7);
+    playerPunch(Math.random() < 0.3 ? 'strong' : 'fast');
+    if (Math.random() < 0.25) state.autoRetreatUntil = state.time + 0.28;
   }
 }
 
@@ -923,7 +1011,10 @@ $('sound-toggle').onclick = () => {
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); }; // curtidas de antes do LUTAR contam pra plateia
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); updateAutoUi(); if (state.auto) showToast('🤖 AUTO ligado — Tahw lutando sozinho!'); }; // curtidas de antes do LUTAR contam pra plateia
+$('auto-toggle').onclick = () => { audio(); setAuto(!state.auto); }; // tela inicial: liga antes de lutar
+$('auto-btn').onclick = () => { audio(); setAuto(!state.auto); }; // durante a luta: botão discreto na lateral
+updateAutoUi();
 
 // ------------------------------------------------------------- pause
 function setPaused(v) {
@@ -967,6 +1058,7 @@ bindHold('btn-right', () => { input.right = true; }, () => { input.right = false
 
 const keys = {};
 window.addEventListener('keydown', (e) => {
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return; // digitando @/nome: tecla é texto, não comando
   if (e.repeat) return; keys[e.key.toLowerCase()] = true;
   if (e.key === 'ArrowLeft') input.left = true;
   if (e.key === 'ArrowRight') input.right = true;
@@ -975,6 +1067,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() === 'k') playerPunch('strong');
   if (e.key.toLowerCase() === 'l') { cDownAt = performance.now(); cBlockTimer = setTimeout(() => { input.block = true; }, 200); if (state.player.special < 100) input.block = true; }
   if (e.key.toLowerCase() === 'p' || e.key === 'Escape') setPaused(!state.paused);
+  if (e.key.toLowerCase() === 'a') setAuto(!state.auto); // tecla A: liga/desliga o AUTO
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startNextMatch(); }
 });
 window.addEventListener('keyup', (e) => {
@@ -1050,6 +1143,7 @@ function pollGamepad() {
   if (pressed(3) && (state.player.special < 100 || performance.now() - (padPrev.triangleAt || 0) >= 200)) input.block = true;
   else if (!pressed(3) && !keys['l'] && cDownAt === 0) input.block = false;
   edge('start', pressed(9), () => setPaused(!state.paused)); // Start: pause
+  edge('select', pressed(8), () => setAuto(!state.auto)); // Select: liga/desliga o AUTO
   const ax = gp.axes[0] || 0;
   input.left = input.left || pressed(14) || ax < -0.4;
   input.right = input.right || pressed(15) || ax > 0.4;
@@ -1844,7 +1938,7 @@ function drawHud() {
     ctx.strokeText(toastText, W / 2, H * 0.30); ctx.fillText(toastText, W / 2, H * 0.30);
   }
 }
-const LEGEND_TOP_RATIO = 0.32; // retrato: quadrado na direita, parte de cima/meio da tela, acima dos lutadores (onde o Tahw marcou) e longe do terço inferior que o TikTok cobre
+const LEGEND_TOP_PX = 148; // logo abaixo do HUD/barrinha do Chat (vida+especial+curtidas terminam ~141px), canto superior direito
 function legendText(text, x, y, maxW) {
   // contorno escuro + sombra leve: texto legível mesmo com o fundo do
   // quadrado bem transparente sobre qualquer arena
@@ -1854,52 +1948,54 @@ function legendText(text, x, y, maxW) {
   ctx.fillText(text, x, y, maxW);
   ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
 }
-function drawLegendSection(section, x, y, boxW, titleH, lineH, lines) {
-  ctx.font = '900 13px Arial'; ctx.textAlign = 'left'; ctx.fillStyle = section.color;
-  legendText(section.title, x + 8, y + titleH - 4, boxW - 14);
+function drawLegendSection(section, x, y, boxW, titleH, lineH, lines, titleFont, lineFont) {
+  ctx.font = '900 ' + titleFont + 'px Arial'; ctx.textAlign = 'left'; ctx.fillStyle = section.color;
+  legendText(section.title, x + 9, y + titleH - 5, boxW - 16);
   const listY = y + titleH;
   const entries = section.entries;
   const total = entries.length * lineH;
   const off = state.legendScroll % total;
   ctx.save();
   ctx.beginPath(); ctx.rect(x, listY, boxW, lines * lineH); ctx.clip();
-  ctx.font = '800 12.5px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.97)';
+  ctx.font = '800 ' + lineFont + 'px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.97)';
   for (let i = 0; i < lines + 1; i++) {
     const idx = Math.floor((off + i * lineH) / lineH) % entries.length;
     const entry = entries[idx];
-    const yy = listY + 14 + i * lineH - (off % lineH);
+    const yy = listY + lineFont + 2 + i * lineH - (off % lineH);
     // ícone real do presente na legenda (quem não tem PNG segue no emoji)
     const im = entry.giftKey ? giftImg(entry.giftKey) : null;
     if (im) {
+      const icon = Math.round(lineH - 2);
       const prevSmooth = ctx.imageSmoothingEnabled;
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(im, x + 6, yy - 13, 17, 17);
+      ctx.drawImage(im, x + 7, yy - icon + 3, icon, icon);
       ctx.imageSmoothingEnabled = prevSmooth;
-      legendText(entry.text, x + 27, yy, boxW - 33);
-    } else legendText(entry.text, x + 8, yy, boxW - 14);
+      legendText(entry.text, x + icon + 12, yy, boxW - icon - 18);
+    } else legendText(entry.text, x + 9, yy, boxW - 16);
   }
   ctx.restore();
 }
 function drawLegend() {
   if (state.bannerActive) return; // some durante o banner de presente
-  // Um quadrado só do lado direito, com as duas listas separadas dentro
-  // dele: em cima os que te ajudam, embaixo os que ajudam o Chat.
-  const boxW = Math.min(340, W * 0.5);
-  const titleH = 17, lineH = 17, lines = 2, pad = 6, dividerH = 7;
+  // Um quadrado só do lado direito, logo abaixo da barrinha do Chat/HUD,
+  // um pouco maior pra quem assiste ler: em cima os que te ajudam,
+  // embaixo os que ajudam o Chat, separados dentro dele.
+  const boxW = Math.min(440, W * 0.66);
+  const titleFont = clamp(W * 0.042, 15, 18);
+  const lineFont = clamp(W * 0.04, 14.5, 17);
+  const titleH = Math.round(titleFont + 6), lineH = Math.round(lineFont + 7);
+  const lines = 2, pad = 7, dividerH = 8;
   const sectionH = titleH + lines * lineH;
   const boxH = pad * 2 + sectionH * 2 + dividerH;
-  // encostado na direita, acima dos lutadores: em retrato começa em 32%
-  // da altura (termina ~46%, sem cobrir HUD nem personagens); em paisagem,
-  // logo abaixo do HUD
-  const y = H > W ? H * LEGEND_TOP_RATIO : Math.max(118, H * 0.30);
+  const y = LEGEND_TOP_PX; // canto de baixo da barrinha do Chat, sem cobrir o HUD
   const x = W - boxW - 8;
   ctx.fillStyle = 'rgba(10,6,30,0.24)'; // fundo bem transparente, só um véu
   ctx.fillRect(x, y, boxW, boxH);
-  drawLegendSection(LEGEND_SECTIONS[0], x, y + pad, boxW, titleH, lineH, lines);
+  drawLegendSection(LEGEND_SECTIONS[0], x, y + pad, boxW, titleH, lineH, lines, titleFont, lineFont);
   const dividerY = y + pad + sectionH + Math.floor(dividerH / 2);
   ctx.fillStyle = 'rgba(255,255,255,0.22)';
-  ctx.fillRect(x + 8, dividerY, boxW - 16, 1);
-  drawLegendSection(LEGEND_SECTIONS[1], x, y + pad + sectionH + dividerH, boxW, titleH, lineH, lines);
+  ctx.fillRect(x + 9, dividerY, boxW - 18, 1);
+  drawLegendSection(LEGEND_SECTIONS[1], x, y + pad + sectionH + dividerH, boxW, titleH, lineH, lines, titleFont, lineFont);
 }
 // Fotinhas de quem mandou presente: atrás do Chat até o fim do round, e
 // a mais recente NA CARA dele por alguns segundos. Sem foto, inicial.
@@ -2192,16 +2288,19 @@ function frame(now) {
     }
     if (state.phase === 'fight') {
       p.duck = (input.duck || btnDuck || keys['arrowdown']) && !p.ko && p.specialT <= 0 && !playerTransforming(); // agachado desvia, mas não anda nem soca
-      // progresso da animação de agachamento: ~0,22s pra descer/levantar
-      p.duckAnim = clamp(p.duckAnim + (p.duck ? dt : -dt) / 0.22, 0, 1);
       p.block = input.block && !p.duck && p.specialT <= 0 && !playerTransforming();
       n.duck = state.time < n.duckUntil && !n.ko;
-      // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
-      const move = toFrac(Math.max(state.time < state.playerFastUntil ? 22.7 : 15, state.playerSuper ? 18.8 : 0)) * dt; // super anda um pouco mais rápido
-      if (!p.block && !p.duck && p.specialT <= 0 && !playerTransforming()) { // parado no especial/transformação
-        if (input.left) p.x -= move;
-        if (input.right) p.x += move;
+      if (state.auto) autoTick(dt); // 🤖 IA assume andar/defender/agachar/socar/especial
+      else {
+        // velocidade na unidade dos sprites (u/s); Mãos coração: anda rápido
+        const move = toFrac(Math.max(state.time < state.playerFastUntil ? 22.7 : 15, state.playerSuper ? 18.8 : 0)) * dt; // super anda um pouco mais rápido
+        if (!p.block && !p.duck && p.specialT <= 0 && !playerTransforming()) { // parado no especial/transformação
+          if (input.left) p.x -= move;
+          if (input.right) p.x += move;
+        }
       }
+      // progresso da animação de agachamento: ~0,22s pra descer/levantar
+      p.duckAnim = clamp(p.duckAnim + (p.duck ? dt : -dt) / 0.22, 0, 1);
       const b = ringBounds();
       p.x = clamp(p.x, b.lo, b.hi);
       aiTick(dt);
@@ -2223,8 +2322,11 @@ function frame(now) {
         f.x += (target - f.x) * Math.min(1, dt * 2.4);
       }
       if (state.matchOver) {
-        // espera o botão PRÓXIMA LUTA; enquanto isso, confete/torcida em ondas
-        if (state.time >= state.nextCelebFx) {
+        // manual: espera o botão PRÓXIMA LUTA. AUTO: recomeça sozinho
+        // depois da animação + cartão/ranking (autoRestartAt), a noite toda
+        if (state.auto && state.time >= state.autoRestartAt) startNextMatch();
+        // enquanto isso, confete/torcida em ondas
+        else if (state.time >= state.nextCelebFx) {
           state.nextCelebFx = state.time + 4;
           spawnConfetti(40); crowdExcite(0.7); crowdShout(0.8);
         }
