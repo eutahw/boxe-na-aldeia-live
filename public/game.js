@@ -1844,7 +1844,7 @@ function drawHud() {
     ctx.strokeText(toastText, W / 2, H * 0.30); ctx.fillText(toastText, W / 2, H * 0.30);
   }
 }
-const LEGEND_SAFE_BOTTOM_RATIO = 0.68; // retrato: legenda termina acima do terço inferior (chat/botões do TikTok cobrem o resto na tela de quem assiste)
+const LEGEND_TOP_RATIO = 0.32; // retrato: quadrado na direita, parte de cima/meio da tela, acima dos lutadores (onde o Tahw marcou) e longe do terço inferior que o TikTok cobre
 function legendText(text, x, y, maxW) {
   // contorno escuro + sombra leve: texto legível mesmo com o fundo do
   // quadrado bem transparente sobre qualquer arena
@@ -1884,13 +1884,15 @@ function drawLegend() {
   if (state.bannerActive) return; // some durante o banner de presente
   // Um quadrado só do lado direito, com as duas listas separadas dentro
   // dele: em cima os que te ajudam, embaixo os que ajudam o Chat.
-  const arcadeH = arcadeVisible() ? 112 : 6;
   const boxW = Math.min(340, W * 0.5);
   const titleH = 17, lineH = 17, lines = 2, pad = 6, dividerH = 7;
   const sectionH = titleH + lines * lineH;
   const boxH = pad * 2 + sectionH * 2 + dividerH;
-  const bottom = H > W ? H * LEGEND_SAFE_BOTTOM_RATIO : H - arcadeH - 14;
-  const x = W - boxW - 8, y = bottom - boxH;
+  // encostado na direita, acima dos lutadores: em retrato começa em 32%
+  // da altura (termina ~46%, sem cobrir HUD nem personagens); em paisagem,
+  // logo abaixo do HUD
+  const y = H > W ? H * LEGEND_TOP_RATIO : Math.max(118, H * 0.30);
+  const x = W - boxW - 8;
   ctx.fillStyle = 'rgba(10,6,30,0.24)'; // fundo bem transparente, só um véu
   ctx.fillRect(x, y, boxW, boxH);
   drawLegendSection(LEGEND_SECTIONS[0], x, y + pad, boxW, titleH, lineH, lines);
