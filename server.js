@@ -408,10 +408,13 @@ async function connectTikTok() {
   connection.on(WebcastEvent.LIKE, (data) => {
     if (!mine()) return;
     noteLiveEvent(gen);
-    // LIKE também traz usuário/foto (mesmos campos do presente): repassa
-    // nome, avatar e uniqueId pro jogo contar curtidas por pessoa.
+    // LIKE: likeCount é só o lote deste evento (o TikTok agrupa/limita
+    // eventos por pessoa e perde toque); totalLikeCount é o total real
+    // acumulado da sala. Repassa os dois pro jogo reconciliar sem
+    // duplicar nem perder, junto de nome/avatar/uniqueId.
     broadcast({ type: 'like', from: userNameOf(data), avatar: avatarOf(data),
-      uniqueId: uniqueIdOf(data), count: Number(data.likeCount || 1) });
+      uniqueId: uniqueIdOf(data), count: Number(data.likeCount || 1),
+      totalLikeCount: Number(data.totalLikeCount || 0) });
   });
   connection.on(WebcastEvent.FOLLOW, (data) => {
     if (mine()) noteLiveEvent(gen);
