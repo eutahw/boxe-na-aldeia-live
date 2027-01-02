@@ -16,9 +16,14 @@
  * Legenda num quadrado só do lado direito, logo abaixo da barrinha do
  * Chat/HUD e um pouco maior pra quem assiste ler, com as duas listas
  * separadas dentro dele (títulos TE AJUDAM / AJUDAM O CHAT).
- * Modo AUTO opcional: IA controla o Tahw (anda, soca, defende, agacha e
- * usa o especial) e as partidas recomeçam sozinhas pra deixar lutando a
- * noite toda; presentes/curtidas seguem valendo e o pause continua.
+ * Modo AUTO opcional, sem botão visível (3 toques rápidos na tela, tecla
+ * A ou Select do controle): IA controla o Tahw (anda, soca, defende,
+ * agacha e usa o especial) e as partidas recomeçam sozinhas pra deixar
+ * lutando a noite toda; presentes/curtidas seguem valendo e o pause
+ * continua. Sem presente a luta é disputada: o Chat defende/agacha mais,
+ * lê soco repetido e fica mais forte quando está atrás no placar/vida
+ * (e alivia quando está na frente), pra partida chegar no 5º round com
+ * frequência; presente continua virando o jogo.
  * Os DOIS lutadores são sprites dele (Tahw vermelho, Chat azul espelhado).
  * Agachar desvia do soco (X do controle / ↓ / botão na tela), com a
  * animação dele abaixando/levantando (tahw-duck1..8); o Chat também
@@ -30,11 +35,12 @@
  * e a próxima luta só começa quando o Tahw apertar o botão — no AUTO,
  * recomeça sozinha depois do cartão/ranking.
  * Torcida ambiente sobe com os golpes. Música "Aura de Combate" dele
- * baixa e em loop durante a luta (fade, ducking nos golpes), só depois
+ * em loop durante a luta (volume 0,35, fade, ducking nos golpes), só depois
  * do LUTAR, respeitando som/pause. Sete arenas de fundo (azul neon,
  * aldeia no pôr do sol, noite de lua cheia, mata de dia, galpão urbano,
- * templo de pedra e subaquática; imagens dele), sorteadas a cada round
- * sem repetir a mesma em sequência, cada uma com seu efeito de ambiente
+ * templo de pedra e subaquática; imagens dele), sorteadas a cada
+ * PARTIDA (a mesma arena nos 5 rounds; só muda na luta nova, sem repetir
+ * a anterior), cada uma com seu efeito de ambiente
  * atrás dos lutadores: luzinhas da torcida, poeira leve, vagalumes,
  * folhas, fagulhas, poeira/folhas do templo ou bolhas subindo. Nas três
  * arenas novas a torcida de curtidas senta na arquibancada desenhada.
@@ -125,7 +131,7 @@ function nextCelebStyle() {
 // ------------------------------------------------------------- estado
 function fighter(name, x, dir, glove, skin) {
   return { name, x, dir, glove, skin, hp: 100, special: 0, wins: 0,
-    punchT: 0, punchKind: '', specialT: 0, specialDur: 0, hurtT: 0, block: false, duck: false, duckUntil: 0, duckAnim: 0, ko: false, koT: 0,
+    punchT: 0, punchKind: '', specialT: 0, specialDur: 0, hurtT: 0, block: false, blockUntil: 0, duck: false, duckUntil: 0, duckAnim: 0, ko: false, koT: 0,
     cool: 0, bobSeed: Math.random() * 9, prevX: x, walkPhase: Math.random() * 9, moving: 0,
     celebrateUntil: 0, tired: false, moveDir: 0, roundDown: false }; // comemoração / cansado / caído no round
 }
@@ -152,7 +158,9 @@ const state = {
   crowdWaveAt: 0, crowdWaveUntil: 0, crowdWaveStrength: 0, crowdWaveEnv: 0, nextCrowdWaveAt: 8,
   defendFxUntil: 0, defendFxX: 0.3, dodgeFxUntil: 0, dodgeFxX: 0.3,
   aiNext: 0, koAt: 0, legendScroll: 0, arenaIndex: 0, prevArenaIndex: -1, arenaFadeStart: -9, sound: localStorage.getItem('boxe-sound') !== '0',
-  auto: false, autoNext: 0, autoBlockUntil: 0, autoDuckUntil: 0, autoRetreatUntil: 0, autoRestartAt: Infinity // 🤖 AUTO: IA no Tahw + próxima luta sozinha
+  auto: false, autoNext: 0, autoBlockUntil: 0, autoDuckUntil: 0, autoRetreatUntil: 0, autoRestartAt: Infinity, // 🤖 AUTO: IA no Tahw + próxima luta sozinha
+  autoDefendFor: -1, autoGuardFor: -1, // AUTO decide a defesa uma vez por soco telegrafado/ataque do Chat
+  lastPlayerPunch: '', playerPunchRepeat: 0 // Chat lê o soco repetido do Tahw e defende mais
 };
 const input = { left: false, right: false, block: false, duck: false };
 const MAX_ROUNDS = 5, ROUND_TIME = 60; // melhor de 5, 60s por round
@@ -191,7 +199,13 @@ function resolveSpacing() {
   if (n.x >= b.hi - 1e-9) p.x = Math.max(b.lo, n.x - gap); // Chat no canto: Tahw para na distância
   else if (p.x <= b.lo + 1e-9) n.x = Math.min(b.hi, p.x + gap); // Tahw no canto: Chat para na distância
 }
-const difficulty = () => 1 + state.player.wins * 0.18; // sobe a cada round que Tahw vence
+// Balanceamento sem presente: o Chat fica mais forte quando está atrás
+// (placar e vida) e alivia um pouco quando está na frente. Isso troca
+// round com frequência e leva a partida ao 5º round, sem virar parede:
+// presente/furioso continua passando por cima e virando o jogo.
+const difficulty = () => clamp(
+  1 + (state.player.wins - state.npc.wins) * 0.18 +
+  ((state.player.hp - state.npc.hp) / 100) * 0.10, 0.80, 1.42);
 
 // ------------------------------------------------------------- som
 let AC = null, crowdGain = null, crowdFilter = null, masterGain = null;
@@ -213,14 +227,14 @@ function audio() {
 }
 function out() { return masterGain || AC.destination; }
 // Música de fundo que o Tahw mandou ("Aura de Combate", otimizada em
-// public/audio/): toca BAIXA e em loop durante a luta, com fade de
+// public/audio/): toca em loop durante a luta, com fade de
 // entrada/saída, pra dar emoção sem cobrir murro, especial e torcida —
-// esses continuam por cima e ainda "abaixam" a música por um instante
+// esses continuam aparecendo e ainda "abaixam" a música por um instante
 // (ducking) quando acontecem. Só começa depois do LUTAR (interação, como
 // o navegador exige) e respeita botão de som, pause e troca de app.
 const MUSIC_SRC = 'audio/aura-de-combate.mp3';
-const MUSIC_VOLUME = 0.14; // bem abaixo dos efeitos (murro ~0.25, torcida até ~0.37)
-const MUSIC_DUCK_VOLUME = 0.07; // metade quando murro/especial/torcida gritam
+const MUSIC_VOLUME = 0.35; // volume da música (ele achou 0,14 baixo demais)
+const MUSIC_DUCK_VOLUME = 0.16; // cai pra menos da metade quando murro/especial/torcida gritam
 let music = null, musicWanted = false, musicDuckUntil = 0;
 function ensureMusic() {
   if (music) return music;
@@ -415,8 +429,8 @@ function hit(attacker, defender, dmg, kind) {
     defender.x = clamp(defender.x + attacker.dir * toFrac(0.7), b.lo, b.hi);
     resolveSpacing();
   }
-  attacker.special = Math.min(100, attacker.special + (kind === 'special' ? 0 : 6));
-  defender.special = Math.min(100, defender.special + 5);
+  attacker.special = Math.min(100, attacker.special + (kind === 'special' ? 0 : 5));
+  defender.special = Math.min(100, defender.special + 4);
   if (defender.hp <= 0) knockOut(attacker, defender);
   return true;
 }
@@ -435,19 +449,29 @@ function playerPunch(kind) {
   const p = state.player;
   if (state.phase !== 'fight' || state.paused || p.ko || p.cool > 0 || p.duck || p.specialT > 0 || playerTransforming()) return; // transformando: aura explodindo
   p.block = false;
-  // Chat às vezes agacha pra desviar do soco (forte/especial é mais
-  // difícil de esquivar; sobe um pouquinho conforme o Tahw vence rounds)
+  // Chat defende de verdade agora: agacha pra desviar ou levanta a guarda
+  // (dano vira chip). Forte/especial é mais difícil de esquivar, mas ele
+  // LÊ o soco repetido — metralhar o mesmo botão fica cada vez mais fácil
+  // de defender, então variar rápido/forte compensa. Atrás no placar/vida
+  // ele defende ainda mais (difficulty); na frente, alivia.
   const n = state.npc;
-  if (!n.ko && !n.duck && dist() <= rangeFor(kind) * 1.12) {
-    const chance = (kind === 'special' ? 0.08 : kind === 'strong' ? 0.18 : 0.30)
-      + Math.min(0.08, state.player.wins * 0.02);
-    if (Math.random() < chance) { n.duck = true; n.duckUntil = state.time + 0.45; n.block = false; }
+  state.playerPunchRepeat = kind === state.lastPlayerPunch ? state.playerPunchRepeat + 1 : 0;
+  state.lastPlayerPunch = kind;
+  if (!n.ko && !n.duck && n.specialT <= 0 && dist() <= rangeFor(kind) * 1.12) {
+    const adapt = Math.min(0.28, state.playerPunchRepeat * 0.08);
+    const duckChance = Math.min(0.78,
+      ((kind === 'special' ? 0.15 : kind === 'strong' ? 0.32 : 0.42) + adapt * 0.6) * difficulty());
+    const blockChance = Math.min(0.62,
+      ((kind === 'special' ? 0.12 : kind === 'strong' ? 0.24 : 0.26) + adapt * 0.4) * difficulty());
+    const roll = Math.random();
+    if (roll < duckChance) { n.duck = true; n.duckUntil = state.time + 0.45; n.block = false; n.blockUntil = 0; }
+    else if (roll < duckChance + blockChance) { n.block = true; n.blockUntil = state.time + 0.35; }
   }
   const fast = state.time < state.playerFastUntil; // Mãos coração: soca mais rápido
   const mult = state.playerSuper ? 1.35 : 1; // MODO SUPER bate mais forte (espelha o furioso)
   const coolMult = state.playerSuper ? 0.85 : 1; // e soca um pouco mais rápido
-  if (kind === 'fast') { p.cool = (fast ? 0.20 : 0.34) * coolMult; hit(p, state.npc, Math.round(4 * mult), 'fast'); }
-  else if (kind === 'strong') { p.cool = (fast ? 0.45 : 0.75) * coolMult; hit(p, state.npc, Math.round(10 * mult), 'strong'); }
+  if (kind === 'fast') { p.cool = (fast ? 0.24 : 0.38) * coolMult; hit(p, state.npc, Math.round(4 * mult), 'fast'); }
+  else if (kind === 'strong') { p.cool = (fast ? 0.55 : 0.85) * coolMult; hit(p, state.npc, Math.round(10 * mult), 'strong'); }
   else if (kind === 'special') {
     if (p.special < 100) return;
     p.special = 0; p.cool = 0.9 * coolMult; sfx.special();
@@ -469,7 +493,8 @@ function npcPunch(kind, gift) {
     if (gift) schedule(0.35, () => npcPunch(kind, gift));
     return;
   }
-  const d = difficulty() * (state.npcFurioso ? 1.35 : 1); // furioso bate mais forte
+  n.block = false; n.blockUntil = 0; // socando, guarda baixa
+  const d = difficulty() * (state.npcFurioso ? 1.35 : 1); // atrás/furioso bate mais forte
   // presente/especial: Chat avança até a distância do braço esticado e
   // para nela, sem ficar por cima do Tahw
   const advanceTo = Math.max(minGap() * 1.05, rangeFor(kind) * 0.85);
@@ -478,11 +503,11 @@ function npcPunch(kind, gift) {
     n.x = clamp(state.player.x + advanceTo, b.lo, b.hi);
     resolveSpacing();
   }
-  if (kind === 'fast') hit(n, state.player, Math.round((gift ? 5 : 3.5) * d), 'fast');
+  if (kind === 'fast') hit(n, state.player, Math.round((gift ? 5 : 4) * d), 'fast');
   else if (kind === 'strong') hit(n, state.player, Math.round((gift ? 13 : 9) * d), 'strong');
   else if (kind === 'special') {
     sfx.special();
-    launchSpecial(n, state.player, Math.round(18 * d), 0.95, 0.38); // 10 frames de energia azul
+    launchSpecial(n, state.player, Math.round(20 * d), 0.95, 0.38); // 10 frames de energia azul
   }
 }
 // Agenda soco de presente com telegrafia: banner já apareceu, CHAT levanta
@@ -601,8 +626,9 @@ function endRound(winner, reason) {
   // começa sozinha (a noite toda). Manual continua esperando o botão.
   state.autoRestartAt = state.matchOver && state.auto ? state.endCardAt + 4 : Infinity;
 }
-function startRound() {
-  for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
+function startRound(newMatch) {
+  for (const f of [state.player, state.npc]) { f.hp = 100; f.ko = false; f.hurtT = 0; f.punchT = 0; f.specialT = 0; f.cool = 0; f.block = false; f.blockUntil = 0; f.duck = false; f.duckUntil = 0; f.duckAnim = 0; f.celebrateUntil = 0; f.tired = false; f.roundDown = false; }
+  state.lastPlayerPunch = ''; state.playerPunchRepeat = 0; // leitura do soco repetido zera a cada round
   state.roundWinner = null; state.celebStyle = 'pulando';
   state.confetti = [];
   // largada frente a frente, um pouco fora do alcance: precisam avançar
@@ -613,27 +639,35 @@ function startRound() {
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
   state.autoNext = state.time + 0.8; state.autoBlockUntil = 0; state.autoDuckUntil = 0;
   state.autoRetreatUntil = 0; state.autoRestartAt = Infinity; // AUTO segue ligado entre rounds/partidas
+  state.autoDefendFor = -1; state.autoGuardFor = -1;
   state.npcWindupUntil = 0; state.defendFxUntil = 0;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
   state.playerFace = null; state.playerFans = [];
   for (const liker of Object.values(state.likers)) liker.roundMilestones = 0; // teto de marcos 100x por round
   state.roundEndsAt = state.time + ROUND_TIME; state.endReason = ''; state.endCardAt = Infinity;
-  pickNextArena(); // arena nova sorteada a cada round, sem repetir a anterior
+  // Arena é da PARTIDA: a mesma nos 5 rounds, só sorteia outra (sem
+  // repetir a anterior) quando a luta nova começa.
+  if (newMatch) pickNextArena();
   state.crowdWaveEnv = 0; state.crowdWaveUntil = 0; state.nextCrowdWaveAt = state.time + 6 + Math.random() * 7;
   $('ko-screen').classList.add('hidden');
   $('next-match-btn').classList.add('hidden');
   sfx.bell(); updateSpecialBtn();
+}
+// Partida nova (primeira ou próxima): placar zera e a arena troca aqui —
+// entre rounds ela fica a mesma até os 5 rounds acabarem.
+function beginMatch(resetLikers) {
+  state.round = 1; state.player.wins = 0; state.npc.wins = 0;
+  state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
+  if (resetLikers) { state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans(); }
+  startRound(true); startMusic(); // música segue em loop (no AUTO, sem reiniciar)
 }
 // Próxima luta SÓ quando o Tahw apertar (botão, X do controle ou Enter/espaço).
 function startNextMatch() {
   if (state.phase !== 'ko' || !state.matchOver || state.paused) return;
   if ($('ko-screen').classList.contains('hidden')) return; // só depois da tela de campeão + ranking
   audio();
-  state.round = 1; state.player.wins = 0; state.npc.wins = 0;
-  state.matchOver = false; state.helpers = { tahw: {}, chat: {} };
-  state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans();
-  startRound(); startMusic(); // música segue em loop (no AUTO, sem reiniciar)
+  beginMatch(true);
 }
 $('next-match-btn').onclick = startNextMatch;
 function updateSpecialBtn() {
@@ -647,29 +681,34 @@ function updateSpecialBtn() {
 function aiTick(dt) {
   const n = state.npc, p = state.player;
   if (n.ko || p.ko) return;
-  if (n.specialT > 0) { n.block = false; return; } // sequência do especial rodando
-  if (state.npcFurioso && state.time - state.npcFuriosoAt < 0.9) { n.block = false; return; } // transformando: aura explodindo
-  if (n.duck) { n.block = false; return; } // agachado esquivando: parado
+  if (n.specialT > 0) { n.block = false; n.blockUntil = 0; return; } // sequência do especial rodando
+  if (state.npcFurioso && state.time - state.npcFuriosoAt < 0.9) { n.block = false; n.blockUntil = 0; return; } // transformando: aura explodindo
+  if (n.duck) { n.block = false; n.blockUntil = 0; return; } // agachado esquivando: parado
+  // guarda levantada contra o soco do Tahw (playerPunch decidiu): segura
+  // a defesa um instante em vez de andar/socar por cima dela
+  n.block = state.time < n.blockUntil;
+  if (n.block) return;
   // de vez em quando agacha sozinho quando tá perto (esquiva aleatória)
-  if (dist() <= rangeFor('strong') && Math.random() < dt * 0.12) {
+  if (dist() <= rangeFor('strong') && Math.random() < dt * 0.18 * difficulty()) {
     n.duck = true; n.duckUntil = state.time + 0.4 + Math.random() * 0.25; n.block = false; return;
   }
-  // velocidade na mesma unidade dos sprites (u/s): igual em pé ou deitado
-  const speed = toFrac((5.8 + state.player.wins * 0.7) * (state.npcFurioso ? 1.25 : 1));
-  // defesa reativa quando Tahw soca de perto
-  n.block = p.punchT > 0.12 && dist() <= rangeFor('strong') && Math.random() < 0.45 + state.player.wins * 0.04;
+  // velocidade na mesma unidade dos sprites (u/s): igual em pé ou deitado;
+  // atrás no placar/vida ele pressiona mais, na frente alivia (difficulty)
+  const speed = toFrac(7.2 * Math.sqrt(difficulty()) * (state.npcFurioso ? 1.25 : 1));
   const winding = state.time < state.npcWindupUntil;
   // avança até a distância de golpe e para nela, sem colar no Tahw
   // (a colisão corporal em resolveSpacing garante o resto)
-  if (winding) { if (dist() > rangeFor('strong') * 0.92) n.x -= speed * 2.4 * dt; n.block = false; }
-  else if (dist() > rangeFor('fast') * 0.98) { n.x -= speed * dt; n.block = false; }
-  else if (Math.random() < dt * 0.25) n.x += speed * dt * 2; // recua às vezes
+  if (winding) { if (dist() > rangeFor('strong') * 0.92) n.x -= speed * 2.4 * dt; }
+  else if (dist() > rangeFor('fast') * 0.98) n.x -= speed * dt;
+  else if (Math.random() < dt * 0.18) n.x += speed * dt * 2; // recua às vezes
   const b = ringBounds();
   n.x = clamp(n.x, b.lo, b.hi);
   if (state.time >= state.aiNext && dist() <= rangeFor('strong')) {
-    const interval = Math.max(0.55, (1.25 - state.player.wins * 0.09)) * (state.npcFurioso ? 0.8 : 1);
-    state.aiNext = state.time + interval * (0.7 + Math.random() * 0.7);
-    npcPunch(Math.random() < 0.3 ? 'strong' : 'fast');
+    // ritmo parelho com o Tahw: ~1,04s entre socos no neutro, mais rápido
+    // atrás (difficulty) e furioso; mais lento quando está ganhando
+    const interval = 1.04 / Math.sqrt(difficulty()) * (state.npcFurioso ? 0.8 : 1);
+    state.aiNext = state.time + interval * (0.72 + Math.random() * 0.56);
+    npcPunch(Math.random() < 0.35 ? 'strong' : 'fast');
   }
   // especial do Chat dispara sozinho
   if (n.special >= 100) {
@@ -686,9 +725,10 @@ function aiTick(dt) {
 // IA controla o Tahw pra deixar lutando a noite toda: aproxima, soca
 // (rápido/forte), defende ou agacha do soco telegrafado de presente/
 // especial, recua às vezes e dispara o especial quando a barrinha enche.
-// Presentes e curtidas continuam entrando normal; pause continua valendo
-// (o relógio congela, então nada anda pausado). Desligar volta ao manual
-// na hora, sem prender defesa/agachamento.
+// Sem botão visível: liga/desliga com 3 toques rápidos na tela, tecla A
+// ou Select do controle (toast confirma). Presentes e curtidas continuam
+// entrando normal; pause continua valendo (o relógio congela, então nada
+// anda pausado). Desligar volta ao manual na hora, sem prender defesa.
 function setAuto(v) {
   state.auto = !!v;
   if (!state.auto) {
@@ -701,37 +741,39 @@ function setAuto(v) {
     state.autoRestartAt = Math.max(state.endCardAt + 4, state.time + 3);
     $('ko-next').textContent = '🤖 AUTO ligado: a próxima luta começa sozinha já já...';
   }
-  updateAutoUi();
-  if (state.phase !== 'menu')
-    showToast(state.auto ? '🤖 AUTO ligado — Tahw lutando sozinho!' : '🎮 AUTO desligado — controle manual');
-}
-function updateAutoUi() {
-  const btn = $('auto-btn'), toggle = $('auto-toggle');
-  if (btn) {
-    btn.classList.toggle('on', state.auto);
-    btn.textContent = state.auto ? '🤖 AUTO' : '🤖';
-    btn.title = state.auto ? 'Desligar modo automático' : 'Ligar modo automático (Tahw luta sozinho)';
-  }
-  if (toggle) {
-    toggle.classList.toggle('on', state.auto);
-    toggle.textContent = state.auto
-      ? '🤖 MODO AUTO: ligado — ele luta sozinho a noite toda'
-      : '🤖 MODO AUTO: desligado — ele luta sozinho a noite toda';
-  }
+  showToast(state.auto ? '🤖 AUTO ligado — Tahw lutando sozinho!' : '🎮 AUTO desligado — controle manual');
 }
 function autoTick(dt) {
   const p = state.player, n = state.npc;
   p.duck = state.time < state.autoDuckUntil && !p.ko && p.specialT <= 0 && !playerTransforming();
   p.block = state.time < state.autoBlockUntil && !p.duck && p.specialT <= 0 && !playerTransforming();
   if (p.ko || n.ko || p.specialT > 0 || playerTransforming()) return;
-  // soco telegrafado vindo (presente/especial do Chat): levanta a guarda
-  // ou agacha pra desviar, segurando até passar o impacto
+  // Soco telegrafado vindo (presente/especial do Chat): decide UMA vez
+  // por soco — defende/agacha na maioria (85%), mas às vezes come o golpe,
+  // pra presente continuar virando o jogo mesmo no AUTO.
   const winding = state.time < state.npcWindupUntil && dist() <= rangeFor('strong') * 1.25;
-  if (winding && !p.duck && !p.block) {
-    if (Math.random() < 0.35) state.autoDuckUntil = state.npcWindupUntil + 0.25;
-    else state.autoBlockUntil = state.npcWindupUntil + 0.25;
-    p.duck = state.time < state.autoDuckUntil;
-    p.block = !p.duck && state.time < state.autoBlockUntil;
+  if (winding && state.autoDefendFor !== state.npcWindupUntil) {
+    state.autoDefendFor = state.npcWindupUntil;
+    if (Math.random() < 0.85) {
+      if (Math.random() < 0.35) state.autoDuckUntil = state.npcWindupUntil + 0.25;
+      else state.autoBlockUntil = state.npcWindupUntil + 0.25;
+      p.duck = state.time < state.autoDuckUntil;
+      p.block = !p.duck && state.time < state.autoBlockUntil;
+    }
+  }
+  // Antecipa o soco normal do Chat de vez em quando: quando o próximo
+  // ataque dele está pra sair e tá perto, levanta a guarda/agacha um
+  // instante (decisão única por ataque; nem sempre acerta o tempo).
+  if (!winding && !p.duck && !p.block && dist() <= rangeFor('strong') &&
+      state.time >= state.aiNext - 0.22 && state.time <= state.aiNext + 0.05 &&
+      state.autoGuardFor !== state.aiNext) {
+    state.autoGuardFor = state.aiNext;
+    if (Math.random() < 0.35) {
+      if (Math.random() < 0.35) state.autoDuckUntil = state.aiNext + 0.25;
+      else state.autoBlockUntil = state.aiNext + 0.25;
+      p.duck = state.time < state.autoDuckUntil;
+      p.block = !p.duck && state.time < state.autoBlockUntil;
+    }
   }
   if (p.duck || p.block) return; // defendendo/agachado: parado, igual manual
   // especial cheio: dispara quando tá perto o bastante (ele avança no soco)
@@ -747,13 +789,14 @@ function autoTick(dt) {
   else if (dist() <= minGap() * 1.03 && Math.random() < dt * 0.2) {
     state.autoRetreatUntil = state.time + 0.3; // colado demais: abre espaço às vezes
   }
-  // soca no ritmo dele, sem metralhar: rápido na maioria, forte às vezes;
-  // Chat agachado esquivando = espera levantar em vez de gastar o soco
-  if (state.time >= state.autoNext && dist() <= rangeFor('strong') && !n.duck) {
+  // Soca em ritmo parelho com o Chat novo (sem metralhar): mistura
+  // rápido/forte pra não ser lido na defesa dele; Chat agachado
+  // esquivando = espera levantar em vez de gastar o soco.
+  if (state.time >= state.autoNext && dist() <= rangeFor('strong') && !n.duck && p.cool <= 0) {
     const fast = state.time < state.playerFastUntil;
-    state.autoNext = state.time + (fast || state.playerSuper ? 0.42 : 0.58) * (0.75 + Math.random() * 0.7);
-    playerPunch(Math.random() < 0.3 ? 'strong' : 'fast');
-    if (Math.random() < 0.25) state.autoRetreatUntil = state.time + 0.28;
+    state.autoNext = state.time + (fast || state.playerSuper ? 0.40 : 0.52) * (0.78 + Math.random() * 0.55);
+    playerPunch(Math.random() < 0.45 ? 'strong' : 'fast');
+    if (Math.random() < 0.18) state.autoRetreatUntil = state.time + 0.28;
   }
 }
 
@@ -1053,10 +1096,22 @@ $('sound-toggle').onclick = () => {
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); startMusic(); updateAutoUi(); if (state.auto) showToast('🤖 AUTO ligado — Tahw lutando sozinho!'); }; // curtidas de antes do LUTAR contam pra plateia; música só começa aqui (interação)
-$('auto-toggle').onclick = () => { audio(); setAuto(!state.auto); }; // tela inicial: liga antes de lutar
-$('auto-btn').onclick = () => { audio(); setAuto(!state.auto); }; // durante a luta: botão discreto na lateral
-updateAutoUi();
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); beginMatch(false); if (state.auto) showToast('🤖 AUTO ligado — Tahw lutando sozinho!'); }; // curtidas de antes do LUTAR contam pra plateia; música só começa aqui (interação)
+// AUTO sem botão visível: 3 toques rápidos na tela ligam/desligam
+// (fora dos botões arcade/pause, campos e painel de teste, pra não
+// disparar socando). Tecla A e Select também valem.
+let autoTapTimes = [];
+document.addEventListener('pointerdown', (e) => {
+  if (e.target && e.target.closest &&
+      e.target.closest('button, input, textarea, select, a, #arcade, #test-panel, #hold-zone')) return;
+  const now = performance.now();
+  autoTapTimes = autoTapTimes.filter(t => now - t < 700); // janela do triplo toque
+  autoTapTimes.push(now);
+  if (autoTapTimes.length >= 3) {
+    autoTapTimes = [];
+    audio(); setAuto(!state.auto);
+  }
+});
 
 // ------------------------------------------------------------- pause
 function setPaused(v) {
@@ -1222,8 +1277,9 @@ function px(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(Math.round(
 // ------------------------------------------------------------- arenas
 // Sete cenários que o Tahw mandou, otimizados (~720px; os quatro
 // primeiros recortados ABAIXO do HUD desenhado nas imagens, sem duplicar
-// TAHW/CHAT/VS/ROUND). A cada round uma arena é SORTEADA, diferente da
-// anterior (sem repetir a mesma em sequência), com fade rápido na troca.
+// TAHW/CHAT/VS/ROUND). A arena é sorteada a cada PARTIDA e fica a mesma
+// nos 5 rounds; só troca na luta nova, diferente da anterior (sem repetir
+// a mesma em sequência), com fade rápido na troca.
 // O chão de cada imagem fica a ~75-80% da altura dela; alinhamos esse
 // ponto com os pés dos lutadores (floorY), em cover, sem distorcer.
 // Nas três novas, `fans` é a fração da altura da imagem onde fica a
@@ -1246,7 +1302,7 @@ for (const a of ARENAS) {
   a.img.src = a.src;
 }
 const ARENA_FLOOR = 0.77; // fração da arena azul onde fica o meio do ringue
-// Sorteia a arena do round: aleatória, nunca a mesma do round anterior.
+// Sorteia a arena da partida: aleatória, nunca a mesma da partida anterior.
 function pickNextArena() {
   let next = state.arenaIndex;
   while (next === state.arenaIndex) next = Math.floor(Math.random() * ARENAS.length);
