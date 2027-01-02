@@ -33,7 +33,7 @@
  * Especial com animação própria dos dois (soco de fogo do Tahw, soco de
  * energia azul do Chat): só dispara com a barrinha cheia, sequência
  * inteira prepara -> soco -> guarda, impacto no frame do golpe.
- * Curtidas por pessoa: com 10+ curtidas na partida, entra na arquibancada
+ * Curtidas por pessoa: com 5+ curtidas reais na partida, entra na arquibancada
  * (até 10 em 2 fileiras de 5, paradinhos, sem misturar com os
  * presenteadores atrás dos lutadores); a cada 100 curtidas da
  * MESMA pessoa ela aparece
@@ -750,7 +750,7 @@ function processGiftQueue() {
 }
 function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
-const LIKE_FAN_MIN = 10; // só aparece na torcida com 10+ curtidas na partida (antes só conta); entrou, fica a partida inteira
+const LIKE_FAN_MIN = 5; // só aparece na torcida com 5+ curtidas reais na partida (antes só conta); entrou, fica a partida inteira
 const LIKE_MILESTONE_CAP = 3; // teto de marcos 100x por pessoa por round (anti-spam)
 // Arquibancada da torcida de curtidas — posição fácil de ajustar quando
 // ele montar arenas novas com lugar próprio pra torcida:
@@ -775,11 +775,28 @@ function resetLikeFans() {
 // no máximo a cada LIKE_FLUSH_MS — nada de som/toast/DOM/ordenação por evento.
 const pendingLikes = new Map();
 let pendingLikeFlushAt = 0;
+// Reconciliação com o total REAL da sala: o TikTok agrupa/limita os
+// eventos LIKE por pessoa (likeCount = lote, e muita curtida nem chega
+// com nome), mas totalLikeCount é o total acumulado da live e não perde
+// toque. Creditamos max(lote, salto do total da sala) — sem duplicar
+// (o lote já está dentro do salto) e sem perder os toques que o TikTok
+// não entregou por pessoa. Era isso: 50 toques reais viravam <10 aqui.
+let lastRoomLikeTotal = null;
 function queueLikes(ev) {
-  const count = Math.max(0, Math.min(10000, Number((ev && ev.count) != null ? ev.count : ev) || 0));
+  let count = Math.max(0, Math.min(10000, Number((ev && ev.count) != null ? ev.count : ev) || 0));
+  const roomTotal = Number(ev && ev.totalLikeCount);
+  if (Number.isFinite(roomTotal) && roomTotal > 0) {
+    const delta = (lastRoomLikeTotal == null || roomTotal < lastRoomLikeTotal)
+      ? count : roomTotal - lastRoomLikeTotal;
+    lastRoomLikeTotal = roomTotal;
+    count = Math.max(count, Math.min(10000, delta));
+  }
   if (!count) return;
   const from = ev && typeof ev === 'object' ? String(ev.from || 'Visitante').slice(0, 40) : '';
-  let key = from ? String(ev.uniqueId || from).toLowerCase() : '';
+  // Sem identidade (lote anônimo do TikTok): conta só na barrinha geral,
+  // nunca cria um "Visitante" fantasma na plateia/ranking.
+  const identified = !!(ev && (ev.uniqueId || (from && from !== 'Visitante')));
+  let key = identified ? String(ev.uniqueId || from).toLowerCase() : '';
   // teto do lote: conta nova além disso entra só na barrinha geral
   if (key && !pendingLikes.has(key) && pendingLikes.size >= 300) key = '';
   const pending = pendingLikes.get(key);
@@ -813,7 +830,7 @@ function addLikes(ev) {
     showToast('❤️ 100 curtidas! Especial dos dois subiu!');
   }
   // Contador por pessoa durante a partida (nome/foto + total da conta).
-  if (!ev || typeof ev !== 'object' || !ev.from || state.phase === 'menu') return;
+  if (!ev || typeof ev !== 'object' || !ev.from) return; // conta também no menu, antes do LUTAR
   const from = ev.from;
   const key = String(ev.uniqueId || from).toLowerCase();
   let liker = state.likers[key];
@@ -903,7 +920,7 @@ $('sound-toggle').onclick = () => {
 };
 $('sound-toggle').textContent = 'Som: ' + (state.sound ? 'sim' : 'não');
 $('fullscreen').onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
-$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; state.likers = {}; state.likeCelebration = null; state.likeCelebrationQueue = []; resetLikeFans(); startRound(); };
+$('start-btn').onclick = () => { audio(); $('start-screen').classList.add('hidden'); state.round = 1; state.player.wins = 0; state.npc.wins = 0; state.matchOver = false; state.helpers = { tahw: {}, chat: {} }; startRound(); }; // curtidas de antes do LUTAR contam pra plateia
 
 // ------------------------------------------------------------- pause
 function setPaused(v) {
@@ -1050,7 +1067,7 @@ for (const [key, g] of Object.entries(GIFTS)) {
   b.onclick = () => sendWs({ type: 'demo', gift: key, from: $('test-name').value || 'Teste' });
   testGrid.appendChild(b);
 }
-$('test-like-small').onclick = () => sendWs({ type: 'demoLike', count: 10, from: $('test-name').value || 'Teste' }); // curtida de teste com nome: entra na torcida
+$('test-like-small').onclick = () => sendWs({ type: 'demoLike', count: 5, from: $('test-name').value || 'Teste' }); // curtida de teste com nome: entra na torcida
 $('test-likes').onclick = () => sendWs({ type: 'demoLike', count: 100, from: $('test-name').value || 'Teste' }); // 100x da mesma pessoa: marco grandão
 $('test-special').onclick = () => { state.player.special = 100; updateSpecialBtn(); };
 
@@ -1824,12 +1841,15 @@ function drawHud() {
     ctx.strokeText(toastText, W / 2, H * 0.30); ctx.fillText(toastText, W / 2, H * 0.30);
   }
 }
+const LEGEND_SAFE_BOTTOM_RATIO = 0.68; // retrato: legenda termina acima do terço inferior (chat/botões do TikTok cobrem o resto na tela de quem assiste)
 function drawLegendSide(entries, x, boxW) {
-  const arcadeH = arcadeVisible() ? 112 : 6; // sem botões na tela, a legenda desce pro cantinho
+  const arcadeH = arcadeVisible() ? 112 : 6;
   const lineH = 19, lines = 3;
-  const y = H - arcadeH - lines * lineH - 14;
+  const boxH = lines * lineH + 10;
+  const bottom = H > W ? H * LEGEND_SAFE_BOTTOM_RATIO : H - arcadeH - 14;
+  const y = bottom - boxH;
   ctx.fillStyle = 'rgba(10,6,30,0.55)';
-  ctx.fillRect(x, y, boxW, lines * lineH + 10);
+  ctx.fillRect(x, y, boxW, boxH);
   ctx.font = '700 13px Arial'; ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(255,255,255,0.92)';
   const total = entries.length * lineH;
   const off = (state.legendScroll % total);
@@ -1919,7 +1939,7 @@ function drawFace(floorY, fighter, face) {
 // Torcida de curtidas na ARQUIBANCADA: até 10 pessoas em 2 fileiras de
 // 5, acima/atrás do ringue, paradinhos (só balanço leve) — longe do
 // Tahw pra não misturar com os presenteadores, que continuam atrás de
-// cada lutador. Só entra com LIKE_FAN_MIN (10) curtidas na partida —
+// cada lutador. Só entra com LIKE_FAN_MIN (5) curtidas reais na partida —
 // antes disso conta, mas não mostra. Entrou, fica a partida inteira
 // (do 1º ao último round, inclusive entre rounds), sem sumir por parar
 // de curtir; só sai quando a partida acaba/nova partida zera. Mostra no
