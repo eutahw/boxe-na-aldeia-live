@@ -146,11 +146,42 @@ const server = http.createServer((req, res) => {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('Não encontrado');
   }
-  res.writeHead(200, {
-    'Content-Type': MIME[path.extname(full)] || 'application/octet-stream',
+  const stat = fs.statSync(full);
+  const ext = path.extname(full);
+  const headers = {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff'
-  });
+  };
+  // Música de fundo em loop: cache + Range pro navegador não baixar o
+  // arquivo inteiro de novo a cada volta do loop (noite toda no AUTO).
+  if (ext === '.mp3') {
+    const etag = '"' + stat.size + '-' + Math.floor(stat.mtimeMs) + '"';
+    headers['Cache-Control'] = 'public, max-age=3600';
+    headers['Accept-Ranges'] = 'bytes';
+    headers.ETag = etag;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && (range[1] || range[2])) {
+      let start = range[1] ? Number(range[1]) : Math.max(0, stat.size - Number(range[2]));
+      let end = range[1] && range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+      if (start > end || start >= stat.size) {
+        res.writeHead(416, { ...headers, 'Content-Range': 'bytes */' + stat.size });
+        return res.end();
+      }
+      headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + stat.size;
+      headers['Content-Length'] = end - start + 1;
+      res.writeHead(206, headers);
+      if (req.method === 'HEAD') return res.end();
+      return fs.createReadStream(full, { start, end }).pipe(res);
+    }
+  }
+  headers['Content-Length'] = stat.size;
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') return res.end();
   fs.createReadStream(full).pipe(res);
 });
 
