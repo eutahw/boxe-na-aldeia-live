@@ -1,6 +1,6 @@
 'use strict';
 /* Boxe na Aldeia — Tahw (esquerda) x CHAT (direita).
- * Só 8 presentes (1 a 30 moedas): 4 ajudam o Tahw, 4 ajudam o Chat.
+ * Só 10 presentes (1 a 30 moedas): 5 ajudam o Tahw, 5 ajudam o Chat.
  * Soco de presente do Chat é mais forte, mas telegrafado e defendível:
  * segurando C/triângulo, dano vira chip (15%). Nada de dano garantido.
  * A cada 100 curtidas o especial dos DOIS sobe.
@@ -11,8 +11,10 @@
  * cara de quem foi ajudado e depois atrás dele até o round acabar.
  * Quem perde um round cai no chão do ringue (Tahw com os frames lose,
  * Chat caindo) e levanta pro próximo. Banner de presente fica ~5s na tela.
- * Presentes com imagem real (PNGs que ele mandou): Rosa, GG, Mini Dino,
- * Donut e Capivara; Bengala Doce, Amo você e Mãos coração seguem emoji.
+ * Presentes com imagem real (PNGs que ele mandou): Rosa, GG, Mini Dino
+ * e Donut; os demais seguem emoji. Presente que chega no fim do round/
+ * partida (comemoração/cartão) não se perde: fica guardado na fila e
+ * ativa no próximo round/luta, contando no ranking de onde ativar.
  * Legenda num quadrado só do lado direito, logo abaixo da barrinha do
  * Chat/HUD e um pouco maior pra quem assiste ler, com as duas listas
  * separadas dentro dele (títulos TE AJUDAM / AJUDAM O CHAT).
@@ -56,9 +58,11 @@
  * Noite toda no AUTO sem ir largando: teto em filas/caches, limpeza
  * periódica (1x/min), fotinha em miniatura, buffer de ruído reaproveitado
  * e torcida sem empilhar automação de áudio a cada frame.
- * Capivara (30) cura grande E ativa o MODO SUPER do Tahw (aura vermelha
- * de fogo) até o fim do round, espelhando o furioso do Chat: transformação,
- * luta/comemoração/derrota com aura, mais dano e um pouco mais rápido. */
+ * Coração/Heart (10) cura grande E ativa o MODO SUPER do Tahw (aura
+ * vermelha de fogo) até o fim do round, igualando com o Mini Dino (10)
+ * do Chat: transformação, luta/comemoração/derrota com aura, mais dano
+ * e um pouco mais rápido. DJ Cactus (10) e Curtida Incrível (10) são
+ * raio direto no oponente/Tahw: -3 barrinhas de vida (30), sem defesa. */
 const $ = (id) => document.getElementById(id);
 const canvas = $('game'), ctx = canvas.getContext('2d');
 let W = 0, H = 0;
@@ -76,22 +80,24 @@ function resize() {
 window.addEventListener('resize', resize); resize();
 
 // ------------------------------------------------------------- presentes
-// Só 8 presentes, de 1 a 30 moedas: 4 ajudam o Tahw, 4 ajudam o Chat.
+// Só 10 presentes, de 1 a 30 moedas: 5 ajudam o Tahw, 5 ajudam o Chat.
 // Poucas opções pra não ficar bagunçado na live.
 const GIFTS = {
   // 💚 ajudam o Tahw
   candy_cane:  { emoji: '🍬', label: 'Bengala Doce', coins: 1,  side: 'tahw', desc: 'escudo pra você por 7s' },
   love_you:    { emoji: '💗', label: 'Amo você', coins: 1,  side: 'tahw', desc: 'você recupera vida' },
   heart_hands: { emoji: '🫶', label: 'Mãos coração', coins: 5,  side: 'tahw', desc: 'você rápido por 8s' },
-  capybara:    { emoji: '🦫', label: 'Capivara', coins: 30, side: 'tahw', desc: 'cura + MODO SUPER 🔥', img: 'img/gift-capybara.png' },
+  heart:       { emoji: '❤️', label: 'Coração', coins: 10, side: 'tahw', desc: 'cura + MODO SUPER 🔥' },
+  dj_cactus:   { emoji: '🌵', label: 'DJ Cactus', coins: 10, side: 'tahw', desc: '⚡ raio no Chat: -3 barrinhas!' },
   // 😈 ajudam o Chat
   rose:        { emoji: '🌹', label: 'Rosa', coins: 1,  side: 'chat', desc: 'soco forte do Chat — defenda!', img: 'img/gift-rose.png' },
   gg:          { emoji: 'GG', label: 'GG', coins: 1,  side: 'chat', desc: 'combo de 3 do Chat — defenda!', img: 'img/gift-gg.png' },
   mini_dino:   { emoji: '🦖', label: 'Mini Dino', coins: 10, side: 'chat', desc: 'Chat FURIOSO no round!', img: 'img/gift-mini_dino.png' },
+  amazing_like:{ emoji: '⚡', label: 'Curtida Incrível', coins: 10, side: 'chat', desc: '⚡ raio em você: -3 barrinhas!' },
   donut:       { emoji: '🍩', label: 'Donut', coins: 30, side: 'chat', desc: 'cura grande do Chat', img: 'img/gift-donut.png' }
 };
 // Imagens reais dos presentes (PNGs que ele mandou, vindos da Pesca).
-// Sem PNG ainda: Bengala Doce, Amo você e Mãos coração ficam no emoji.
+// Sem PNG ainda: os demais ficam no emoji.
 const giftImgs = {};
 for (const [key, g] of Object.entries(GIFTS)) {
   if (!g.img) continue;
@@ -148,12 +154,13 @@ const state = {
   player: fighter('TAHW', 0.26, 1, '#e53935', '#c68642'),
   npc: fighter('CHAT', 0.74, -1, '#1e88e5', '#e0ac69'),
   likes: 0, likeTotal: 0,
-  giftQueue: [], bannerUntil: 0, bannerActive: false,
+  giftQueue: [], deferredGiftActions: [], giftQueueHoldUntil: 0, bannerUntil: 0, bannerActive: false,
+  lightningFx: [], // raios de DJ Cactus/Curtida Incrível descendo na tela
   script: [], // ações agendadas do Chat {at, fn}
   playerShieldUntil: 0, playerFastUntil: 0, // Bengala Doce / Mãos coração
   npcWindupUntil: 0, // CHAT preparando soco de presente (telegrafia)
   npcFurioso: false, npcFuriosoAt: -9, // Mini Dino: CHAT mais forte até o fim do round (aura azul)
-  playerSuper: false, playerSuperAt: -9, // Capivara: Tahw MODO SUPER até o fim do round (aura vermelha)
+  playerSuper: false, playerSuperAt: -9, // Coração: Tahw MODO SUPER até o fim do round (aura vermelha)
   npcFace: null, npcFans: [], // foto na cara do Chat + fotinhas atrás dele
   playerFace: null, playerFans: [], // idem, espelhado, pra quem ajuda o Tahw
   helpers: { tahw: {}, chat: {} }, // ranking da partida: quem mais ajudou cada lado
@@ -418,14 +425,37 @@ const sfx = {
   bell: () => { tone(1180, 0.7, 'sine', 0.16); setTimeout(() => tone(1180, 0.7, 'sine', 0.16), 260); },
   crowd: () => { crowdExcite(0.7); crowdShout(1); },
   special: () => { duckMusic(700); tone(220, 0.45, 'sawtooth', 0.14, 880); noise(0.4, 0.16, 500); },
-  heal: () => tone(660, 0.25, 'sine', 0.1, 990)
+  heal: () => tone(660, 0.25, 'sine', 0.1, 990),
+  thunder: () => { // trovão do raio: estalo agudo + estrondo grave por cima da música
+    duckMusic(700);
+    noise(0.16, 0.20, 3400); noise(0.85, 0.34, 420, 0.03);
+    tone(82, 0.75, 'sine', 0.22, 34, 0.02);
+  }
 };
 
 // ------------------------------------------------------------- luta
 const SCRIPT_MAX = 300; // teto de ações agendadas (presente/comemoração)
-function schedule(delay, fn) {
+function schedule(delay, fn, carryGift) {
   if (state.script.length >= SCRIPT_MAX) return;
-  state.script.push({ at: state.time + delay, fn });
+  state.script.push({ at: state.time + delay, fn, carryGift: carryGift || null });
+}
+// Presente não se perde no fim do round/luta: ação de presente agendada
+// (combo, soco telegrafado, raio) que ainda não disparou quando o round
+// acaba é guardada e reagendada no próximo round/luta (startRound), em
+// vez de sumir na limpeza do script. Evento que chega durante a
+// comemoração/cartão nem entra no banner: espera na giftQueue e só é
+// processado (banner + ranking + efeito) quando a luta volta.
+function deferGiftAction(action) {
+  if (state.deferredGiftActions.length < SCRIPT_MAX) state.deferredGiftActions.push(action);
+}
+function runGiftAction(action) {
+  if (state.phase !== 'fight') { deferGiftAction(action); return; } // acabou o round: guarda
+  if (action.type === 'apply') applyGift(action.key, action.diamonds);
+  else if (action.type === 'punch') npcPunch(action.kind, true);
+  else if (action.type === 'lightning') lightningStrike(action.target);
+}
+function scheduleGift(delay, action) {
+  schedule(delay, () => runGiftAction(action), action);
 }
 function hit(attacker, defender, dmg, kind) {
   if (state.phase !== 'fight' || defender.ko) return false;
@@ -522,7 +552,7 @@ function npcPunch(kind, gift) {
   const n = state.npc;
   if (state.phase !== 'fight' || n.ko || n.duck) return;
   if (n.specialT > 0) { // no meio do especial: presente espera a sequência acabar
-    if (gift) schedule(0.35, () => npcPunch(kind, gift));
+    if (gift) scheduleGift(0.35, { type: 'punch', kind });
     return;
   }
   n.block = false; n.blockUntil = 0; // socando, guarda baixa
@@ -546,7 +576,7 @@ function npcPunch(kind, gift) {
 // a luva (windup) e avança; Tahw tem ~0,8s pra levantar a guarda.
 function giftPunch(delay, kind) {
   state.npcWindupUntil = Math.max(state.npcWindupUntil, state.time + delay);
-  schedule(delay, () => npcPunch(kind, true));
+  scheduleGift(delay, { type: 'punch', kind });
 }
 // Confete da comemoração do campeão (e um pouquinho a cada round).
 function spawnConfetti(n) {
@@ -668,11 +698,26 @@ function startRound(newMatch) {
   state.player.x = 0.5 - startDist / 2; state.npc.x = 0.5 + startDist / 2;
   state.player.special = Math.min(state.player.special, 60);
   state.npc.special = Math.min(state.npc.special, 60);
+  // Ações de presente que não dispararam no round/luta anterior (combo,
+  // soco telegrafado, raio) NÃO somem: reagendam aqui, um por vez, com
+  // a telegrafia de volta no soco. A fila de eventos novos espera elas.
+  const carriedGiftActions = state.script.filter(a => a.carryGift).map(a => a.carryGift)
+    .concat(state.deferredGiftActions);
+  state.deferredGiftActions = [];
   state.script = []; state.phase = 'fight'; state.aiNext = state.time + 1.2;
+  state.npcWindupUntil = 0; // telegrafia nova só das ações guardadas abaixo
+  carriedGiftActions.forEach((action, i) => {
+    const delay = 0.7 + i * 0.8;
+    if (action.type === 'punch')
+      state.npcWindupUntil = Math.max(state.npcWindupUntil, state.time + delay);
+    scheduleGift(delay, action);
+  });
+  state.giftQueueHoldUntil = carriedGiftActions.length
+    ? state.time + 0.7 + carriedGiftActions.length * 0.8 : 0;
   state.autoNext = state.time + 0.8; state.autoBlockUntil = 0; state.autoDuckUntil = 0;
   state.autoRetreatUntil = 0; state.autoRestartAt = Infinity; // AUTO segue ligado entre rounds/partidas
   state.autoDefendFor = -1; state.autoGuardFor = -1;
-  state.npcWindupUntil = 0; state.defendFxUntil = 0;
+  state.defendFxUntil = 0;
   state.npcFurioso = false; state.npcFuriosoAt = -9; state.npcFace = null; state.npcFans = []; // fotinhas limpam a cada round
   state.playerSuper = false; state.playerSuperAt = -9; // acabou o round, super desliga e volta ao normal
   state.playerFace = null; state.playerFans = [];
@@ -859,6 +904,20 @@ function activateSuper() {
   showToast('🔥 MODO SUPER até o fim do round!');
   crowdExcite(0.5); crowdShout(0.8);
 }
+const LIGHTNING_DAMAGE = 30; // 3 barrinhas da barra de vida (10 segmentos de 10)
+// Raio de presente: desce direto em quem foi atingido, -3 barrinhas,
+// sem defesa/agachamento/escudo (é raio, não soco). Só o dano, nada além.
+function lightningStrike(target) {
+  const victim = target === 'tahw' ? state.player : state.npc;
+  const winner = target === 'tahw' ? state.npc : state.player;
+  if (state.phase !== 'fight' || victim.ko) return;
+  state.lightningFx.push({ target, at: state.time, until: state.time + 0.55, seed: Math.random() * 100 });
+  if (state.lightningFx.length > 6) state.lightningFx.splice(0, state.lightningFx.length - 6);
+  sfx.thunder(); crowdExcite(0.8); crowdOoh(1); crowdShout(0.9);
+  victim.hp = Math.max(0, victim.hp - LIGHTNING_DAMAGE);
+  victim.hurtT = 0.45;
+  if (victim.hp <= 0) knockOut(winner, victim);
+}
 function applyGift(key, diamonds) {
   const p = state.player, n = state.npc;
   switch (key) {
@@ -867,13 +926,15 @@ function applyGift(key, diamonds) {
       state.playerShieldUntil = state.time + 7; sfx.heal(); break;
     case 'love_you': p.hp = Math.min(100, p.hp + 8); sfx.heal(); break;
     case 'heart_hands': state.playerFastUntil = state.time + 8; break; // anda e soca rápido
-    case 'capybara': p.hp = Math.min(100, p.hp + 22); sfx.heal(); activateSuper(); break; // cura grande + MODO SUPER
+    case 'heart': p.hp = Math.min(100, p.hp + 22); sfx.heal(); activateSuper(); break; // Coração (10): cura grande + MODO SUPER
+    case 'dj_cactus': scheduleGift(0.65, { type: 'lightning', target: 'chat' }); break; // raio no Chat: -3 barrinhas
     // 😈 ajudam o Chat
     case 'rose': giftPunch(0.8, 'strong'); break;
     case 'gg': [0.8, 1.3, 1.8].forEach(t => giftPunch(t, 'fast')); break;
     case 'mini_dino': activateFurioso(); n.special = Math.min(100, n.special + 50); break;
+    case 'amazing_like': scheduleGift(0.65, { type: 'lightning', target: 'tahw' }); break; // raio no Tahw: -3 barrinhas
     case 'donut': n.hp = Math.min(100, n.hp + 22); sfx.heal(); break;
-    default: { // fora dos 8: simples, pelo valor, sem anunciar na legenda
+    default: { // fora dos 10: simples, pelo valor, sem anunciar na legenda
       const coins = diamonds || 1;
       if (coins >= 30) { n.hp = Math.min(100, n.hp + 22); sfx.heal(); }
       else if (coins >= 5) activateFurioso();
@@ -942,9 +1003,17 @@ function renderHelpersRanking() {
 function enqueueGift(ev) {
   if (state.giftQueue.length > 40) return; // anti-spam: fila com teto
   state.giftQueue.push(ev);
+  // Chegou no fim (comemoração/cartão/menu): avisa que ficou guardado e
+  // ativa no próximo round/luta, contando no ranking de onde ativar.
+  if (state.phase === 'ko')
+    showToast(state.matchOver ? '🎁 Presente guardado pra próxima luta!' : '🎁 Presente guardado pro próximo round!');
+  else if (state.phase === 'menu') showToast('🎁 Presente guardado pra luta!');
 }
 function processGiftQueue() {
-  if (state.bannerActive || state.paused || !state.giftQueue.length) return;
+  // Só processa lutando: no fim do round/partida o presente espera na
+  // fila (banner, ranking e efeito entram no próximo round/luta).
+  if (state.phase !== 'fight' || state.bannerActive || state.paused ||
+      state.time < state.giftQueueHoldUntil || !state.giftQueue.length) return;
   const ev = state.giftQueue.shift();
   const g = GIFTS[ev.giftKey] || { emoji: '🎁', label: 'Presente', desc: 'ajudou o Chat — defenda!' };
   const side = giftSide(ev.giftKey);
@@ -975,7 +1044,7 @@ function processGiftQueue() {
   for (let i = 0; i < count; i++) {
     const key = ev.giftKey, dia = ev.diamonds;
     if (i === 0) applyGift(key, dia);
-    else schedule(i * 0.9, () => applyGift(key, dia));
+    else scheduleGift(i * 0.9, { type: 'apply', key, diamonds: dia });
   }
   state.bannerUntil = state.time + BANNER_SECONDS; // ~5s; a fila espera um por vez
 }
@@ -1580,7 +1649,7 @@ function tahwSprite(name) {
   const im = tahwSprites[name];
   return im && im.complete && im.naturalWidth ? im : null;
 }
-// MODO SUPER (Capivara): aura vermelha de fogo até o fim do round. Folhas
+// MODO SUPER (Coração): aura vermelha de fogo até o fim do round. Folhas
 // de fundo preto recortadas sem franja branca/clara/preta (conferido
 // composto em fundo escuro e claro), canvas 448x320 (lose6 640x320), pés
 // em y=310 e âncora no centro horizontal do canvas.
@@ -2409,6 +2478,46 @@ function drawLikeCelebration() {
   ctx.fillText(text, cx, cy + r + 34, bw - 24);
   ctx.restore();
 }
+// Raio descendo do céu em quem foi atingido: clarão + zigue-zague
+// amarelo/branco até a cabeça, faíscas no impacto e "-3 barrinhas!".
+function drawLightning(floorY) {
+  if (!state.lightningFx.length) return;
+  const u = 6 * fighterScale();
+  state.lightningFx = state.lightningFx.filter(fx => state.time < fx.until);
+  for (const fx of state.lightningFx) {
+    const f = fx.target === 'tahw' ? state.player : state.npc;
+    const age = state.time - fx.at;
+    const alpha = clamp(1 - age / 0.55, 0, 1);
+    const x = f.x * W, topY = 118, hitY = floorY - 24 * u; // cabeça do sprite
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.35; // clarão rápido na tela
+    px(0, 0, W, H, '#fffde7');
+    ctx.globalAlpha = alpha;
+    const points = [];
+    const segments = 9;
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const jitter = i === 0 || i === segments ? 0
+        : Math.sin(fx.seed + i * 12.9898) * 26 * (1 - t * 0.4);
+      points.push([x + jitter + (1 - t) * 18, topY + (hitY - topY) * t]);
+    }
+    for (const [width, color] of [[9, 'rgba(255,213,79,0.55)'], [4, '#ffeb3b'], [2, '#ffffff']]) {
+      ctx.beginPath();
+      ctx.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
+      ctx.lineWidth = width; ctx.strokeStyle = color; ctx.lineJoin = 'round'; ctx.stroke();
+    }
+    for (let i = 0; i < 8; i++) { // faíscas no impacto
+      const a = fx.seed + i * Math.PI / 4;
+      px(x + Math.cos(a) * (18 + age * 70) - 3, hitY + Math.sin(a) * (12 + age * 44) - 3, 6, 6, '#ffeb3b');
+    }
+    ctx.font = '900 ' + Math.round(clamp(W * 0.042, 15, 25)) + 'px Arial';
+    ctx.textAlign = 'center'; ctx.fillStyle = '#ffeb3b'; ctx.strokeStyle = '#000'; ctx.lineWidth = 4;
+    ctx.strokeText('⚡ -3 barrinhas!', x, hitY - 18);
+    ctx.fillText('⚡ -3 barrinhas!', x, hitY - 18);
+    ctx.restore();
+  }
+}
 function draw() {
   ctx.save();
   px(-20, -20, W + 40, H + 40, '#1b0f3d');
@@ -2422,6 +2531,7 @@ function draw() {
   drawFighter(state.npc, floorY, false);
   drawFace(floorY, state.player, state.playerFace); // foto na cara de quem foi ajudado
   drawFace(floorY, state.npc, state.npcFace);
+  drawLightning(floorY); // raio descendo em quem foi atingido
   drawConfetti(); // confete da comemoração por cima de tudo
   drawLikeCelebration(); // marco 100x grandão na tela
   if (state.time < state.defendFxUntil) { // faísca + DEFENDEU!
@@ -2469,6 +2579,8 @@ function periodicCleanup() {
   if (state.script.length > SCRIPT_MAX) state.script.splice(0, state.script.length - SCRIPT_MAX);
   if (state.giftQueue.length > 41) state.giftQueue.length = 41;
   if (state.likeCelebrationQueue.length > 6) state.likeCelebrationQueue.length = 6;
+  if (state.deferredGiftActions.length > SCRIPT_MAX) state.deferredGiftActions.length = SCRIPT_MAX;
+  state.lightningFx = state.lightningFx.filter(fx => state.time < fx.until);
   const nowMs = performance.now();
   autoTapTimes = autoTapTimes.filter(t => nowMs - t < 700);
   if (state.time >= toastUntil) toastText = '';
